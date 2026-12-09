@@ -318,15 +318,80 @@ function renderFav() {
 
 function render() {
   if (!DATA) return;
-  for (const t of ["search", "fav"]) $("tab-" + t).setAttribute("aria-selected", state.tab === t);
+  for (const t of ["search", "hist", "fav"]) $("tab-" + t).setAttribute("aria-selected", state.tab === t);
   $("searchrow").hidden = $("filters").hidden = $("extras-more").hidden = state.tab !== "search";
   $("add-cond").hidden = state.extra.length >= MAX_EXTRA;
   $("clear").hidden = !state.q;
   $("co-clear").hidden = !state.co;
   document.querySelectorAll("#filters .chip").forEach((c) => c.setAttribute("aria-pressed", c.dataset.mfg === state.mfg));
   if (state.tab === "search") renderSearch();
+  else if (state.tab === "hist") renderHist();
   else renderFav();
   save();
+}
+
+// ── 최근 검색 기록 ─────────────────────────────────────────────
+// 이 폰에만 저장(mr-hist, 즐겨찾기처럼 서버로 보내지 않음). 검색어·추가조건·제약사·생산형태를 한 묶음으로 기억하고,
+// 눌러 보면 그 조건 그대로 다시 검색한다. 입력을 멈추고 1.5초 뒤, 결과가 1건 이상일 때만 남기며 최대 30개, 최근 것이 위.
+const HIST_MAX = 30;
+let hist = [];
+try { hist = JSON.parse(store.get("mr-hist") || "[]"); } catch (e) {}
+if (!Array.isArray(hist)) hist = [];
+hist = hist.filter((h) => h && typeof h.q === "string").slice(0, HIST_MAX);
+const saveHist = () => store.set("mr-hist", JSON.stringify(hist));
+const histKey = (h) => JSON.stringify([h.q, h.ing || "", h.co || "", h.mfg || "all", h.extra || []]);
+
+function recordHist() {
+  if (state.tab !== "search") return;
+  const e = {
+    q: state.q.trim(), ing: state.ing, co: state.co.trim(), mfg: state.mfg,
+    extra: state.extra.filter((x) => x.q.trim()).map((x) => ({ op: x.op, q: x.q.trim() })), t: Date.now(),
+  };
+  if (!e.q && !e.co && !e.extra.length) return;  // 조건이 하나도 없으면 남기지 않음
+  if (!filtered().length) return;                // 결과가 없는 검색은 남기지 않음
+  const top = hist[0];
+  // 같은 검색을 이어서 타이핑한 경우(글리 → 글리프)는 앞 기록을 덮어써서 기록이 길어지지 않게
+  if (top && e.t - top.t < 20000 && top.q && e.q.startsWith(top.q)
+      && JSON.stringify([top.co, top.mfg, top.extra]) === JSON.stringify([e.co, e.mfg, e.extra])) hist.shift();
+  hist = [e, ...hist.filter((h) => histKey(h) !== histKey(e))].slice(0, HIST_MAX);
+  saveHist();
+}
+let histTimer;
+const histSoon = () => { clearTimeout(histTimer); histTimer = setTimeout(recordHist, 1500); };
+// 검색 칸·필터·추가조건을 만지거나 목록의 성분 칩 등을 눌렀을 때만 기록 대상 (앱을 열 때 복원되는 값은 제외)
+for (const ev of ["input", "change", "click"]) {
+  document.addEventListener(ev, (e) => {
+    if (state.tab === "search" && e.target.closest && e.target.closest("#searchrow, #filters, #extras, #extras-more, #list [data-q], #list #more")) histSoon();
+  }, true);
+}
+
+const histTime = (t) => {
+  const d = new Date(t), p = (n) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+function renderHist() {
+  $("meta").innerHTML = `<span><b>${hist.length}</b>개 기록</span><span>누르면 그 조건으로 다시 검색</span>`;
+  if (!hist.length) {
+    $("list").innerHTML = `<p class="empty">아직 검색 기록이 없어요.<br>검색하면 여기에 자동으로 쌓여요.</p>`;
+    return;
+  }
+  const sub = (h) => [
+    ...(h.extra || []).map((x) => (x.op === "or" ? "또는 " : "그리고 ") + x.q),
+    h.co ? "제약사 " + h.co : "",
+    h.mfg === "self" ? "자체생산" : h.mfg === "consigned" ? "위탁생산" : "",
+    h.ing ? "같은 성분만" : "",
+  ].filter(Boolean).join(" · ");
+  $("list").innerHTML = `<div class="fav-missing"><span>이 폰에만 저장돼요 (최대 ${HIST_MAX}개)</span><button type="button" id="hist-clear">전체 삭제</button></div>`
+    + hist.map((h, i) => `<div class="hist-item">
+      <button type="button" class="hist-go" data-h="${i}"><span class="hist-q">${esc(h.q || "(검색어 없음)")}</span>${sub(h) ? `<span class="hist-sub">${esc(sub(h))}</span>` : ""}</button>
+      <span class="hist-time">${histTime(h.t)}</span>
+      <button type="button" class="hist-del" data-hd="${i}" aria-label="이 기록 지우기">×</button>
+    </div>`).join("");
+}
+function restoreHist(h) {
+  Object.assign(state, { tab: "search", q: h.q, ing: h.ing || "", co: h.co || "", mfg: h.mfg || "all", extra: (h.extra || []).slice(0, MAX_EXTRA).map((x) => ({ op: x.op === "or" ? "or" : "and", q: x.q })), shown: PAGE });
+  $("q").value = state.q; $("co").value = state.co;
+  drawExtras(); render(); window.scrollTo(0, 0); histSoon();
 }
 
 function search(q, exact) {
@@ -355,12 +420,18 @@ $("reset-all").addEventListener("click", () => {
   drawExtras(); render(); window.scrollTo(0, 0);
 });
 $("tab-fav").addEventListener("click", () => { state.tab = "fav"; render(); window.scrollTo(0, 0); });
+$("tab-hist").addEventListener("click", () => { state.tab = "hist"; render(); window.scrollTo(0, 0); });
 $("filters").addEventListener("click", (e) => {
   const c = e.target.closest(".chip");
   if (!c) return;
   state.mfg = c.dataset.mfg; state.shown = PAGE; render();
 });
 $("list").addEventListener("click", (e) => {
+  const go = e.target.closest("[data-h]");
+  if (go) { const h = hist[+go.dataset.h]; if (h) restoreHist(h); return; }
+  const hd = e.target.closest("[data-hd]");
+  if (hd) { hist.splice(+hd.dataset.hd, 1); saveHist(); renderHist(); return; }
+  if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
   const f = e.target.closest("[data-fav]");
   if (f) {
     toggleFav(f.dataset.fav);

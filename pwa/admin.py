@@ -2,11 +2,12 @@
 
   python admin.py setup                 처음 한 번: KV 저장소·D1 표 만들기 + 토큰 서명키 등록 (wrangler login 후)
   python admin.py add 대표1 대표2        개인 코드 발급 (무작위, codes.csv에 이름·코드 기록)
-  python admin.py add "김은경 대표" --code 123123   코드를 직접 정해서 발급 (영문·숫자 6자 이상)
+  python admin.py add "김은경 대표" --code 123123   코드를 직접 정해서 발급 (영문·숫자 4자 이상)
   python admin.py list                  코드별 상태·기기 등록 여부·마지막 접속
   python admin.py code 대표1             발급했던 코드 다시 보기
   python admin.py reset 대표1            기기 등록 풀기 (폰을 바꿨을 때) → 새 폰에서 같은 코드 입력
   python admin.py stop 대표1 / start 대표1  사용 중지 / 다시 허용
+  python admin.py rename 예비01 "106기 이정민"   이름만 바꿈(코드·기기 등록은 그대로)
   python admin.py delete 대표1           코드 삭제 (codes.csv에서도 지움)
   python admin.py import                codes.csv의 코드를 서버 표에 다시 넣기 (표를 새로 만들었을 때)
   python admin.py upload-data           build.py가 만든 data.json을 올리기 (2달마다)
@@ -140,8 +141,8 @@ def cmd_add(names):
     if FIXED_CODE is not None:
         if len(names) != 1:
             raise SystemExit("--code는 한 사람씩만 쓸 수 있습니다.")
-        if len(re.sub(r"[^A-Z0-9]", "", FIXED_CODE.upper())) < 6:
-            raise SystemExit("코드는 영문·숫자 6자 이상이어야 합니다.")
+        if len(re.sub(r"[^A-Z0-9]", "", FIXED_CODE.upper())) < 4:
+            raise SystemExit("코드는 영문·숫자 4자 이상이어야 합니다.")
         if d1(f"SELECT name FROM codes WHERE id = {sql_str(code_hash(FIXED_CODE))}"):
             raise SystemExit("이미 다른 사람에게 발급된 코드입니다.")
     existing = {r["name"] for r in d1("SELECT name FROM codes")}
@@ -252,6 +253,23 @@ def cmd_delete(name):
     print(f"{name}: 삭제")
 
 
+def cmd_rename(old, new):
+    """이름만 바꾼다 - 코드·등록 기기는 그대로(예비 코드를 실제 사용자 이름으로 바꿀 때)."""
+    find(old)
+    if new.strip() != new or not new:
+        raise SystemExit("새 이름 앞뒤에 공백이 있거나 비어 있습니다.")
+    if d1(f"SELECT name FROM codes WHERE name = {sql_str(new)}"):
+        raise SystemExit(f"'{new}' 이름이 이미 있습니다.")
+    d1(f"UPDATE codes SET name = {sql_str(new)} WHERE name = {sql_str(old)}")
+    if not LOCAL:
+        rows = read_codes()
+        for r in rows:
+            if r["name"] == old:
+                r["name"] = new
+        write_codes(rows)
+    print(f"{old} → {new}: 이름 변경 (코드·기기 등록은 그대로)")
+
+
 def cmd_list():
     recs = d1("SELECT name, active, device, activated_at, last_seen FROM codes ORDER BY name")
     if not recs:
@@ -309,6 +327,8 @@ def main():
         print(f"{rest[0]}: 다시 사용 가능")
     elif cmd == "delete" and rest:
         cmd_delete(rest[0])
+    elif cmd == "rename" and len(rest) == 2:
+        cmd_rename(rest[0], rest[1])
     elif cmd == "import":
         cmd_import()
     elif cmd == "backup-setup":

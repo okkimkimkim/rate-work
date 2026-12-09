@@ -63,7 +63,7 @@ async function activate(request, env) {
   if (!body || typeof body !== "object") return json({ error: "bad_request", message: "코드를 다시 확인해 주세요." }, 400);
   const code = normCode(body.code);
   const device = body.device;
-  if (code.length < 6 || !validDevice(device)) return json({ error: "bad_request", message: "코드를 다시 확인해 주세요." }, 400);
+  if (code.length < 4 || !validDevice(device)) return json({ error: "bad_request", message: "코드를 다시 확인해 주세요." }, 400);
 
   const id = await sha256(code);
   const rec = await env.DB.prepare("SELECT name, active, device, rebind_until FROM codes WHERE id = ?").bind(id).first();
