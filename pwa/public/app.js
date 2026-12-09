@@ -214,9 +214,10 @@ function setData(d) {
 // extra: 추가조건 [{op: "and"|"or", q}] - 검색어 칸 아래에 최대 MAX_EXTRA줄
 const MAX_EXTRA = 3;
 // ing: 성분 칩을 눌렀을 때의 정확한 성분명 - 값이 있으면 맨 위 검색란은 A열이 이 값과 똑같은 행만 찾는다
-let state = { tab: "search", q: "", co: "", sort: "base", mfg: "all", extra: [], ing: "", shown: PAGE };
+let state = { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", shown: PAGE };
 try { Object.assign(state, JSON.parse(store.get("rate-ui") || "{}"), { shown: PAGE }); } catch (e) {}
 if (!Array.isArray(state.extra)) state.extra = [];
+if (state.sort !== "rate" && state.sort !== "price") state.sort = "rate"; // 예전의 "기본순"(base)은 2026-12에 없앰 → 코드순
 state.extra = state.extra.filter((x) => x && (x.op === "and" || x.op === "or")).slice(0, MAX_EXTRA)
   .map((x) => ({ op: x.op, q: String(x.q ?? "") }));
 if (state.ing !== state.q) state.ing = "";
@@ -415,8 +416,8 @@ $("sort").addEventListener("change", (e) => { state.sort = e.target.value; state
 $("tab-search").addEventListener("click", () => { state.tab = "search"; render(); });
 // 전체리셋: 검색어·추가조건·제약사·생산형태·정렬을 모두 처음 상태로 (즐겨찾기는 그대로)
 $("reset-all").addEventListener("click", () => {
-  Object.assign(state, { tab: "search", q: "", co: "", sort: "base", mfg: "all", extra: [], ing: "", shown: PAGE });
-  $("q").value = ""; $("co").value = ""; $("sort").value = "base";
+  Object.assign(state, { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", shown: PAGE });
+  $("q").value = ""; $("co").value = ""; $("sort").value = "rate";
   drawExtras(); render(); window.scrollTo(0, 0);
 });
 $("tab-fav").addEventListener("click", () => { state.tab = "fav"; render(); window.scrollTo(0, 0); });
