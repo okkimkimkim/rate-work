@@ -12,6 +12,7 @@ PACK_UNIT을 보험코드로 맞춰 넣는다. 전체 조회가 10분 남짓 걸
 다시 받고(druginform_pack.json 이 엑셀보다 오래됐을 때), 평소에는 저장된 사본을 쓴다.
 API 키는 Druginform 서버의 것을 서버에서 읽어 쓰기만 한다(이 PC의 키는 미등록 상태).
 """
+import os
 import sys
 import json
 import re
@@ -29,6 +30,8 @@ PACK_CACHE = HERE / "druginform_pack.json"
 USE_CACHE = HERE / "druginform_use.json"
 USE_MAX_CHARS = 1200  # 용법용량이 이보다 길면 잘라서 "…(이하 생략)"
 PWA_DATA = HERE / "pwa" / "data.json"
+# 월별 자동 비교용 지난 자료(요율이 들어 있어 git에는 올리지 않음). 시험할 때는 RATE_SNAPSHOT_DIR 로 다른 폴더를 가리킨다.
+SNAP_DIR = Path(os.environ.get("RATE_SNAPSHOT_DIR") or HERE / "snapshots")
 SERVER = "root@1.234.80.8"
 
 # 서버에서 실행할 읽기 전용 조회: 보험코드 → 위탁업체명(빈 문자열이면 자체생산).
@@ -37,8 +40,9 @@ MFG_QUERY = r"""
 import json, sqlite3
 c = sqlite3.connect('file:/opt/drugapp/drugs.db?mode=ro', uri=True)
 out = {}
-for edi, cons, chk in c.execute("SELECT edi_code, consign_entp_name, mfg_checked_at FROM drugs "
-                                "WHERE edi_code != '' AND (cancel_date IS NULL OR cancel_date = '')"):
+# 허가취소 품목도 넣되(엑셀에는 아직 있어서 정보가 비면 안 됨), 같은 보험코드의 정상 품목이 있으면 그쪽이 이기게 취소 품목을 먼저 읽는다
+for edi, cons, chk in c.execute("SELECT edi_code, consign_entp_name, mfg_checked_at FROM drugs WHERE edi_code != '' "
+                                "ORDER BY (cancel_date IS NOT NULL AND cancel_date != '') DESC"):
     if not chk:
         continue
     for code in edi.split(','):
@@ -69,7 +73,7 @@ def ref(raw):
         index[t] = len(texts); texts.append(t)
     return index[t]
 for edi, a, b, e1, e2 in c.execute("SELECT edi_code, use_method, use_method_official, efficacy, efficacy_official FROM drugs "
-                                   "WHERE edi_code != '' AND (cancel_date IS NULL OR cancel_date = '')"):
+                                   "WHERE edi_code != '' ORDER BY (cancel_date IS NOT NULL AND cancel_date != '') DESC"):
     u, f = ref(a or b), ref(e1 or e2)
     for code in edi.split(','):
         code = code.strip()
@@ -135,14 +139,19 @@ def clean_edi(v):
     return clean(v)
 
 
-def source_label(src):
-    """화면 오른쪽 위 문구. 월은 파일 이름의 'N월', 연도는 파일 수정 시각 기준
+def source_ym(src):
+    """(연, 월). 월은 파일 이름의 'N월', 연도는 파일 수정 시각 기준
     (12월에 받은 '1월' 파일은 다음 해). 파일 이름에 'N월'이 없으면 수정한 달."""
     t = datetime.fromtimestamp(src.stat().st_mtime)
     m = re.search(r"(\d{1,2})월", src.stem)
     month = int(m.group(1)) if m else t.month
     year = t.year + (1 if month - t.month < -6 else -1 if month - t.month > 6 else 0)
-    return f"법인별 차이가 있을 수 있습니다. {year % 100}년 {month}월 기준"
+    return year, month
+
+
+def source_label(src):
+    y, m = source_ym(src)
+    return f"법인별 차이가 있을 수 있습니다. {y % 100}년 {m}월 기준"
 
 
 def is_blank(row):
@@ -151,7 +160,7 @@ def is_blank(row):
 
 # 엑셀 양식(2026-11 '이음 11월'부터): 첫 시트 머리글 행의 열 위치
 # C 제약사명, E 제품명(품목명), F 성분, I 보험코드, J 약가, K 기본요율(0.37 = 37), P 대조의약품
-COL = {"co": 2, "name": 4, "ing": 5, "edi": 8, "price": 9, "rate": 10, "orig": 15}
+COL = {"co": 2, "name": 4, "ing": 5, "grp": 7, "edi": 8, "price": 9, "rate": 10, "bio": 14, "orig": 15}
 
 
 def to_num(v):
@@ -172,9 +181,24 @@ def to_rate(v):
     return v
 
 
+def bio_label(v):
+    """엑셀 O열(생동) → 화면에 보일 표시. 생동·비생동만 의미가 분명해 그대로 두고, 나머지('해당없음', '-' 등)는 비운다."""
+    v = str(clean(v) or "")
+    if v == "생동":
+        return "생동"
+    if v in ("비생동", "미생동"):
+        return "비생동"
+    if v.startswith("이화학적동등성"):
+        return "이화학적동등성"
+    if v == "최초등재":
+        return "최초등재"
+    return ""
+
+
 def read_main(ws):
-    """행 구조: [성분명, 코드(요율), 제약사명, 제조형태, 품목명, 약가, 오리지널(대조의약품), 보험코드]"""
-    rows, header_found = [], False
+    """행 구조: [성분명, 코드(요율), 제약사명, 제조형태, 품목명, 약가, 오리지널(대조의약품), 보험코드].
+    따로 (약효군(H열 효능명), 생동 표시)도 같은 순서로 돌려준다 - 뒤에 apply_lookups가 행 끝에 붙인다."""
+    rows, extras, header_found = [], [], False
     for r in ws.iter_rows(values_only=True):
         r = list(r) + [None] * (16 - len(r))
         if not header_found:
@@ -186,12 +210,13 @@ def read_main(ws):
             clean(r[COL["ing"]]), to_rate(r[COL["rate"]]), clean(r[COL["co"]]), "",
             clean(r[COL["name"]]), to_num(r[COL["price"]]), clean(r[COL["orig"]]), clean_edi(r[COL["edi"]]),
         ])
+        extras.append((str(clean(r[COL["grp"]]) or ""), bio_label(r[COL["bio"]])))
     # 머리글을 못 찾거나 행이 없으면 빈 요율표가 그대로 올라가므로 여기서 멈춘다
     if not header_found:
         raise SystemExit("첫 시트에서 E열 '제품명', I열 '보험코드'인 머리글 행을 찾지 못했습니다. 엑셀 첫 시트를 확인하세요.")
     if not rows:
         raise SystemExit("첫 시트 머리글 아래에 데이터가 없습니다. 엑셀 첫 시트를 확인하세요.")
-    return rows
+    return rows, extras
 
 
 def read_special(ws):
@@ -294,7 +319,7 @@ def mfg_label(mfg, edi):
     return f"위탁생산 · {mfg[code]}" if mfg[code] else "자체생산"
 
 
-def apply_lookups(mfg, pack, use, data):
+def apply_lookups(mfg, pack, use, data, extras):
     """D열 → 제조형태로 교체, 맨 끝에 포장정보·용법용량·효능효과(문구 번호) 열 추가.
     용법용량·효능효과 문구는 data["uses"] 목록에 한 번씩만 넣고 행에는 그 번호(-1 = 없음)만 둔다."""
     hit_mfg = hit_pack = hit_use = hit_eff = 0
@@ -308,11 +333,17 @@ def apply_lookups(mfg, pack, use, data):
             use_pos[k] = len(uses); uses.append(use["texts"][k])
         return use_pos[k]
 
-    for r in data["rows"]:
+    groups, group_pos = [], {}
+    for r, (grp, bio) in zip(data["rows"], extras):
         r[3] = mfg_label(mfg, r[7])
         r.append(pack.get(edi_key(r[7]), ""))
         r.append(use_ref(r[7]))
         r.append(use_ref(r[7], "eff"))
+        # 약효군은 이름 목록(data.groups)에 한 번씩만 두고 행에는 번호(-1 = 없음), 생동은 짧은 글자
+        if grp and grp not in group_pos:
+            group_pos[grp] = len(groups); groups.append(grp)
+        r.append(group_pos.get(grp, -1))
+        r.append(bio)
         hit_mfg += bool(r[3])
         hit_pack += bool(r[8])
         hit_use += r[9] >= 0
@@ -332,7 +363,50 @@ def apply_lookups(mfg, pack, use, data):
             r.append(use_ref(r[j]))
             r.append(use_ref(r[j], "eff"))
     data["uses"] = uses
+    data["groups"] = groups
     return hit_mfg, hit_pack, hit_use, hit_eff
+
+
+def row_keys(rows):
+    """행마다 겹치지 않는 열쇠: 보험코드|제약사|품목명 (완전히 같은 행은 #2, #3…). 앱의 즐겨찾기 열쇠와 같은 규칙."""
+    seen, keys = {}, []
+    for r in rows:
+        base = f"{r[7]}|{r[2]}|{r[4]}"
+        n = seen.get(base, 0) + 1
+        seen[base] = n
+        keys.append(base if n == 1 else f"{base}#{n}")
+    return keys
+
+
+def compare_with_previous(rows, ym):
+    """지난달 자료(snapshots/YYYY-MM.json)와 비교해 신규·요율 변동·약가 변동·빠진 품목을 만든다.
+    이번 달 자료를 같은 폴더에 저장해 다음 달 비교에 쓴다. 지난달 자료가 없으면 None."""
+    SNAP_DIR.mkdir(exist_ok=True)
+    keys = row_keys(rows)
+    cur = {k: [r[1], r[5], r[4], r[2]] for k, r in zip(keys, rows)}
+    prev_files = sorted(f for f in SNAP_DIR.glob("*.json") if f.stem < f"{ym[0]}-{ym[1]:02d}")
+    diff = None
+    if prev_files:
+        prev_data = json.loads(prev_files[-1].read_text(encoding="utf-8"))
+        prev = prev_data["items"]
+        isnum = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        new, up, down, price, gone = [], [], [], [], []
+        for i, k in enumerate(keys):
+            if k not in prev:
+                new.append(i)
+                continue
+            pr, pp = prev[k][0], prev[k][1]
+            if isnum(pr) and isnum(rows[i][1]) and pr != rows[i][1]:
+                (up if rows[i][1] > pr else down).append([i, pr])
+            if isnum(pp) and isnum(rows[i][5]) and pp != rows[i][5]:
+                price.append([i, pp])
+        for k, v in prev.items():
+            if k not in cur:
+                gone.append([v[2], v[3], v[0]])
+        diff = {"label": prev_data.get("title", ""), "new": new, "up": up, "down": down, "price": price, "gone": gone}
+    (SNAP_DIR / f"{ym[0]}-{ym[1]:02d}.json").write_text(
+        json.dumps({"title": f"{ym[0] % 100}년 {ym[1]}월", "items": cur}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return diff
 
 
 def main():
@@ -341,17 +415,21 @@ def main():
         raise SystemExit(f"{HERE} 폴더에 요율표 엑셀(.xlsx)이 없습니다.")
     src = max(files, key=lambda p: p.stat().st_mtime)
     wb = openpyxl.load_workbook(src, read_only=True, data_only=True)
+    main_rows, extras = read_main(wb.worksheets[0])
     data = {
         "source": source_label(src),
         "month": (re.search(r"\d{4}\.\d{2}", src.stem) or [src.stem])[0],
-        "rows": read_main(wb.worksheets[0]),
+        "rows": main_rows,
         # 두 번째 시트(프로모션)는 싣지 않는다 - 앱의 'O월 변동' 탭은 2026-11에 없앰
         "special": [],
     }
     mfg, mfg_src = load_mfg()
     pack, pack_src = load_pack(src)
     use, use_src = load_use()
-    hit_mfg, hit_pack, hit_use, hit_eff = apply_lookups(mfg, pack, use, data)
+    hit_mfg, hit_pack, hit_use, hit_eff = apply_lookups(mfg, pack, use, data, extras)
+    diff = compare_with_previous(data["rows"], source_ym(src))
+    if diff:
+        data["diff"] = diff
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     html = TEMPLATE.read_text(encoding="utf-8").replace("/*__DATA__*/null", payload)
     OUT.write_text(html, encoding="utf-8")
@@ -361,6 +439,12 @@ def main():
           f"{OUT.stat().st_size / 1e6:.1f}MB")
     print(f"제조형태({mfg_src}): {hit_mfg:,}/{len(data['rows']):,}행 매칭")
     print(f"포장정보({pack_src}): {hit_pack:,}/{len(data['rows']):,}행 매칭")
+    if diff:
+        print(f"지난달({diff['label']}) 비교: 신규 {len(diff['new'])}, 요율 상승 {len(diff['up'])}, 하락 {len(diff['down'])}, "
+              f"약가 변동 {len(diff['price'])}, 빠진 품목 {len(diff['gone'])}")
+    else:
+        print("지난달 자료가 없어 월별 비교는 만들지 않았습니다(이번 달 자료를 저장해 다음 달부터 비교).")
+    print(f"약효군 {len(data['groups'])}종, 생동 표시 {sum(1 for r in data['rows'] if r[12]):,}행")
     print(f"용법용량({use_src}): {hit_use:,}/{len(data['rows']):,}행, 효능효과 {hit_eff:,}행 매칭, 서로 다른 문구 {len(data['uses']):,}개")
 
 

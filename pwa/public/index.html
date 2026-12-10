@@ -68,6 +68,7 @@
       <button class="tab reset" type="button" id="reset-all">전체-리셋</button>
       <button class="tab" role="tab" id="tab-hist" aria-selected="false">최근 검색</button>
       <button class="tab" role="tab" id="tab-fav" aria-selected="false">★ 즐겨찾기</button>
+      <button class="tab" role="tab" id="tab-diff" aria-selected="false" hidden>변동</button>
     </div>
     <div class="searchrow" id="searchrow">
       <div class="search">
@@ -93,7 +94,11 @@
       </span>
     </div>
     <div id="extras-more" class="extras-more"></div>
-    <div class="meta" id="meta"></div>
+    <div class="metarow">
+      <div class="meta" id="meta"></div>
+      <select id="grp" aria-label="약효군으로 거르기"></select>
+      <button type="button" class="cust-btn" id="cust" aria-pressed="false">요율 숨기기</button>
+    </div>
   </header>
   <div id="install" class="install" hidden>
     <span>홈 화면에 앱으로 설치하면 더 빨리 열 수 있어요.</span>
@@ -104,6 +109,7 @@
   <main id="list"><p class="empty">요율표를 불러오는 중…</p></main>
 </div>
 
+<div id="toast" class="toast" role="status" hidden></div>
 <script src="/app.js"></script>
 </body>
 </html>

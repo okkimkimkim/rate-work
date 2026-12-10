@@ -6,6 +6,11 @@
 const PAGE = 50;
 const $ = (id) => document.getElementById(id);
 const norm = (s) => String(s).toLowerCase().replace(/\s+/g, "");
+// 초성 검색: 'ㅇㅌㄹㅂㅅㅌㅌㄴ' → 아토르바스타틴. 한글 글자를 첫 자음으로 바꾼 글자열과 비교한다.
+const CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+const toCho = (s) => s.replace(/[가-힣]/g, (c) => CHO[Math.floor((c.charCodeAt(0) - 0xAC00) / 588)]);
+const isCho = (t) => /^[ㄱ-ㅎ]+$/.test(t);
+const KO = new Intl.Collator("ko");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 // 숫자가 아닌 약가(예: "비급여")가 오면 NaN원 대신 적힌 그대로 보여준다
 const won = (v) => (v === "" || v == null ? "" : Number.isFinite(Number(v)) ? Number(v).toLocaleString("ko-KR") + "원" : String(v));
@@ -15,6 +20,18 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} },
 };
+
+// 고객용 화면: 원장님께 폰을 보여줄 때 요율(코드)을 가린다. 켜 두면 앱을 다시 열어도 유지(켜졌다는 표시가 항상 보임).
+let cust = store.get("mr-cust") === "1";
+
+// 화면 아래 잠깐 뜨는 안내
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+}
 
 // ── 기기·접속 상태 ────────────────────────────────────────────────
 // 저장이 안 되는 브라우저(개인정보 보호 모드 등)면 null - 그대로 등록하면 서버엔 이 기기로 묶이는데
@@ -77,6 +94,7 @@ $("code-form").addEventListener("submit", async (e) => {
       return;
     }
     store.set("mr-token", body.token);
+    store.set("mr-lastok", String(Date.now()));
     startApp();
   } catch (err) {
     $("code-msg").textContent = "인터넷 연결을 확인한 뒤 다시 시도해 주세요.";
@@ -114,6 +132,11 @@ function notice(msg) {
   $("notice").hidden = !msg;
 }
 
+// 서버에서 코드가 유효하다고 마지막으로 확인된 시각(mr-lastok). 인터넷이 끊긴 채로 이 기간이 지나면 저장된 요율표를 열어 주지 않는다
+// (사용을 중지당한 사람이 비행기 모드로 계속 보는 것을 막기 위해, 2026-12-10)
+const OFFLINE_DAYS = 7;
+const markOk = () => store.set("mr-lastok", String(Date.now()));
+
 async function startApp() {
   const token = store.get("mr-token");
   if (!token) { showGate(); return; }
@@ -122,14 +145,17 @@ async function startApp() {
   loadBanner();
 
   const cached = await cachedData();
-  if (cached) setData(cached.data);
+  let lastOk = +store.get("mr-lastok") || 0;
+  if (!lastOk) { markOk(); lastOk = Date.now(); } // 이 기능이 생기기 전부터 쓰던 폰은 오늘부터 센다
+  const stale = Date.now() - lastOk > OFFLINE_DAYS * 864e5;
+  if (cached && !stale) setData(cached.data);
 
   try {
     const res = await fetch("/api/data", {
       headers: { authorization: "Bearer " + token, ...(cached && cached.etag ? { "if-none-match": cached.etag } : {}) },
       cache: "no-store",
     });
-    if (res.status === 304) { notice(""); return; }
+    if (res.status === 304) { markOk(); if (cached && stale) setData(cached.data); notice(""); return; }
     if (res.status === 401) {
       const body = await res.json().catch(() => ({}));
       store.del("mr-token");
@@ -138,12 +164,14 @@ async function startApp() {
       return;
     }
     if (!res.ok) throw new Error("HTTP " + res.status);
+    markOk();
     const text = await res.text();
     await saveData(text, res.headers.get("etag") || "");
     setData(JSON.parse(text));
     notice("");
   } catch (err) {
-    if (cached) notice("인터넷에 연결되지 않아 마지막으로 받은 요율표를 보여드려요.");
+    if (cached && stale) { $("meta").innerHTML = ""; $("list").innerHTML = `<p class="empty">${OFFLINE_DAYS}일 넘게 인터넷에 연결되지 않아<br>요율표를 열 수 없어요.<br>인터넷에 연결한 뒤 앱을 다시 열어 주세요.</p>`; }
+    else if (cached) notice("인터넷에 연결되지 않아 마지막으로 받은 요율표를 보여드려요.");
     else $("list").innerHTML = `<p class="empty">요율표를 받지 못했습니다.<br>인터넷 연결을 확인한 뒤 앱을 다시 열어 주세요.</p>`;
   }
 }
@@ -200,13 +228,31 @@ const textAt = (k) => (typeof k === "number" && k >= 0 && DATA.uses ? DATA.uses[
 const foldBox = (label, text) => (text
   ? `<details class="dose"><summary><span class="dose-label">${label}</span><span class="dose-prev">${esc(text)}</span></summary><div class="dose-full">${esc(text)}</div></details>`
   : "");
-let DATA = null, rows = [], coNorm = [], hay = [];
+let DATA = null, rows = [], coNorm = [], hay = [], cho = [], KEYS = new WeakMap(), BYKEY = new Map();
 
 function setData(d) {
   DATA = d;
   rows = d.rows || [];
   coNorm = rows.map((r) => norm(r[2]));
   hay = rows.map((r) => norm([r[0], r[2], r[4], r[6], r[7]].join("|")));
+  cho = hay.map(toCho);
+  // 행마다 겹치지 않는 열쇠(보험코드|제약사|품목명, 완전히 같은 행은 #2…) - 같은 보험코드를 여러 제약사가 쓰는 품목이 있어서
+  KEYS = new WeakMap(); BYKEY = new Map();
+  const seen = {};
+  for (const r of rows) {
+    const base = `${r[7]}|${r[2]}|${r[4]}`;
+    const n = (seen[base] = (seen[base] || 0) + 1);
+    const k = n === 1 ? base : `${base}#${n}`;
+    KEYS.set(r, k); BYKEY.set(k, r);
+  }
+  migrateFavs();
+  // 약효군 고르기 목록(가나다순, 품목 수 표시)
+  const counts = {};
+  rows.forEach((r) => { if (r[11] >= 0) counts[r[11]] = (counts[r[11]] || 0) + 1; });
+  const list = (d.groups || []).map((g, i) => [g, counts[i] || 0]).sort((a, b) => KO.compare(a[0], b[0]));
+  $("grp").innerHTML = `<option value="">약효군 전체</option>` + list.map(([g, n]) => `<option value="${esc(g)}">${esc(g)} (${n})</option>`).join("");
+  if (state.grp && !(d.groups || []).includes(state.grp)) state.grp = "";
+  $("grp").value = state.grp;
   $("src").textContent = d.source || "";
   render();
 }
@@ -214,22 +260,39 @@ function setData(d) {
 // extra: 추가조건 [{op: "and"|"or", q}] - 검색어 칸 아래에 최대 MAX_EXTRA줄
 const MAX_EXTRA = 3;
 // ing: 성분 칩을 눌렀을 때의 정확한 성분명 - 값이 있으면 맨 위 검색란은 A열이 이 값과 똑같은 행만 찾는다
-let state = { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", shown: PAGE };
+let state = { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", shown: PAGE };
 try { Object.assign(state, JSON.parse(store.get("rate-ui") || "{}"), { shown: PAGE }); } catch (e) {}
 if (!Array.isArray(state.extra)) state.extra = [];
 if (state.sort !== "rate" && state.sort !== "price") state.sort = "rate"; // 예전의 "기본순"(base)은 2026-12에 없앰 → 코드순
 state.extra = state.extra.filter((x) => x && (x.op === "and" || x.op === "or")).slice(0, MAX_EXTRA)
   .map((x) => ({ op: x.op, q: String(x.q ?? "") }));
 if (state.ing !== state.q) state.ing = "";
+if (typeof state.grp !== "string") state.grp = "";
 if (state.tab !== "fav") state.tab = "search"; // 예전의 'O월 변동' 탭은 2026-11에 없앰
-const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing }));
+const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing, grp: state.grp }));
 
 // 즐겨찾기: 이 폰에만 저장. 보험코드로 기억해서 2달마다 데이터가 바뀌어도 그대로 남는다
 // (보험코드는 행마다 유일 - 앞에 D가 붙은 다른 유통채널 행도 따로 구분됨). 최근에 추가한 것이 앞.
-const favKey = (r) => (r[7] ? "e:" + r[7] : "n:" + r[2] + "|" + r[4]);
+const favKey = (r) => KEYS.get(r) || "e:" + r[7];
 let favs = [];
 try { favs = JSON.parse(store.get("mr-favs") || "[]"); } catch (e) {}
 const isFav = (k) => favs.includes(k);
+// 2026-12-10 전에는 열쇠가 보험코드뿐("e:보험코드")이라 같은 보험코드의 다른 제약사 행까지 함께 켜졌다. 예전 열쇠는 그때 즐겨찾기 탭에 보이던
+// 행(같은 코드 중 마지막 행)의 새 열쇠로 바꿔 둔다.
+function migrateFavs() {
+  const old = (k) => /^e:[^|]*$/.test(k) || k.startsWith("n:");
+  if (!favs.some(old)) return;
+  const lastByEdi = new Map(), byCoName = new Map();
+  for (const r of rows) { lastByEdi.set(r[7], r); byCoName.set(r[2] + "|" + r[4], r); }
+  const out = [];
+  for (const k of favs) {
+    const r = /^e:[^|]*$/.test(k) ? lastByEdi.get(k.slice(2)) : k.startsWith("n:") ? byCoName.get(k.slice(2)) : null;
+    const nk = r ? KEYS.get(r) : k;
+    if (!out.includes(nk)) out.push(nk);
+  }
+  favs = out;
+  store.set("mr-favs", JSON.stringify(favs));
+}
 function toggleFav(k) {
   favs = isFav(k) ? favs.filter((x) => x !== k) : [k, ...favs];
   store.set("mr-favs", JSON.stringify(favs));
@@ -237,20 +300,24 @@ function toggleFav(k) {
 
 const mfgKind = (mfg) => (!mfg ? "unknown" : String(mfg).startsWith("위탁") ? "consigned" : "self");
 
-function card(r) {
-  const [ing, rate, co, mfg, name, price, orig, ins, pack, useIdx, effIdx] = r;
+function card(r, note) {
+  const [ing, rate, co, mfg, name, price, orig, ins, pack, useIdx, effIdx, grpIdx, bio] = r;
   const mfgCls = mfgKind(mfg);
+  const gname = grpIdx >= 0 && DATA.groups ? DATA.groups[grpIdx] || "" : "";
   const k = favKey(r), on = isFav(k);
   return `<article class="card">
     <div class="body">
-      <div class="namerow"><span class="name">${esc(name)}</span><button type="button" class="fav" data-fav="${esc(k)}" aria-pressed="${on}" aria-label="즐겨찾기">${on ? "★" : "☆"}</button></div>
+      <div class="namerow"><span class="name">${esc(name)}</span><button type="button" class="share" data-share="${esc(k)}" aria-label="제품 정보 공유(요율 제외)">공유</button><button type="button" class="fav" data-fav="${esc(k)}" aria-pressed="${on}" aria-label="즐겨찾기">${on ? "★" : "☆"}</button></div>
       <div class="co">${esc(co)}${price !== "" && price != null ? ` · <span class="price">${won(price)}</span>` : ""}</div>
       <div class="chips">
         ${ing ? `<button class="ing" data-q="${esc(ing)}">${esc(ing)}</button>` : ""}
         <span class="mfg ${mfgCls}">${mfg ? esc(mfg) : "제조형태 확인불가"}</span>
+        ${bio ? `<span class="bio">${esc(bio)}</span>` : ""}
+        ${gname ? `<button type="button" class="grpchip" data-g="${esc(gname)}">${esc(gname)}</button>` : ""}
       </div>
       ${orig ? `<div class="line">오리지널: ${esc(orig)}</div>` : ""}
       ${ins ? `<div class="line">보험 ${esc(ins)}</div>` : ""}
+      ${note ? `<div class="diffnote">${note}</div>` : ""}
       ${foldBox("효능효과", textAt(effIdx))}
       ${foldBox("용법용량", textAt(useIdx))}
       ${pack ? `<div class="chips"><span class="tag">포장 ${esc(String(pack).replace(/\s*,\s*/g, ", "))}</span></div>` : ""}
@@ -271,31 +338,35 @@ function filtered() {
   const conds = conditions();
   const co = norm(state.co);
   const mfg = state.mfg;
+  const gi = state.grp ? (DATA.groups || []).indexOf(state.grp) : -1;
   const idx = [];
   for (let i = 0; i < rows.length; i++) {
-    if ((co && !coNorm[i].includes(co)) || (mfg !== "all" && mfgKind(rows[i][3]) !== mfg)) continue;
+    if ((co && !coNorm[i].includes(co)) || (mfg !== "all" && mfgKind(rows[i][3]) !== mfg) || (state.grp && rows[i][11] !== gi)) continue;
     let ok = true;
     conds.forEach((c, k) => {
-      const hit = c.exact ? rows[i][0] === c.exact : c.terms.every((t) => hay[i].includes(t));
+      const hit = c.exact ? rows[i][0] === c.exact : c.terms.every((t) => (isCho(t) ? cho[i] : hay[i]).includes(t));
       ok = k === 0 ? hit : c.op === "or" ? ok || hit : ok && hit;
     });
     if (ok) idx.push(i);
   }
   const num = (v) => (typeof v === "number" ? v : -1);
-  if (state.sort === "rate") idx.sort((a, b) => num(rows[b][1]) - num(rows[a][1]));
-  if (state.sort === "price") idx.sort((a, b) => num(rows[b][5]) - num(rows[a][5]));
+  // 고객용 화면에서는 요율 순서가 드러나지 않게 품목명 가나다순
+  const sort = cust ? "name" : state.sort;
+  if (sort === "rate") idx.sort((a, b) => num(rows[b][1]) - num(rows[a][1]));
+  if (sort === "price") idx.sort((a, b) => num(rows[b][5]) - num(rows[a][5]));
+  if (sort === "name") idx.sort((a, b) => KO.compare(String(rows[a][4]), String(rows[b][4])));
   return idx;
 }
 
 function renderSearch() {
   const idx = filtered();
   const conds = conditions();
-  const filtering = conds.length || state.co || state.mfg !== "all";
-  $("meta").innerHTML = `<span><b>${idx.length.toLocaleString()}</b>건${filtering ? "" : ` (전체)`}</span>${state.ing ? `<button type="button" id="ing-off" class="ing-off">같은 성분만 · 복합제도 보기</button>` : `<span>성분 칩을 누르면 같은 성분 비교</span>`}`;
+  const filtering = conds.length || state.co || state.grp || state.mfg !== "all";
+  $("meta").innerHTML = `<span><b>${idx.length.toLocaleString()}</b>건${filtering ? "" : ` (전체)`}</span>${state.ing ? `<button type="button" id="ing-off" class="ing-off">같은 성분만 · 복합제도 보기</button>` : ""}`;
   if (!idx.length) {
     const qText = [state.q.trim(), ...state.extra.filter((x) => x.q.trim()).map((x) => (x.op === "or" ? "또는 " : "그리고 ") + x.q.trim())]
       .filter(Boolean).join(" ");
-    const what = [qText, state.co, state.mfg === "self" ? "자체생산" : state.mfg === "consigned" ? "위탁생산" : ""].filter(Boolean).join(" · ");
+    const what = [qText, state.co, state.grp, state.mfg === "self" ? "자체생산" : state.mfg === "consigned" ? "위탁생산" : ""].filter(Boolean).join(" · ");
     $("list").innerHTML = `<p class="empty">“${esc(what)}”에 맞는 품목이 없습니다.<br>띄어쓰기를 바꾸거나 조건을 줄여 보세요.</p>`;
     return;
   }
@@ -304,11 +375,46 @@ function renderSearch() {
   $("list").innerHTML = html + (rest > 0 ? `<button class="more" id="more">${Math.min(rest, PAGE)}건 더 보기 (남은 ${rest.toLocaleString()}건)</button>` : "");
 }
 
+// 지난달 자료와 자동으로 비교한 결과(build.py가 만들어 data.diff에 넣음): 신규·요율 변동·약가 변동·빠진 품목
+const DIFF_STEP = 30;
+let diffShown = {};
+function diffLists() {
+  const d = DATA.diff, rate = (i) => (typeof rows[i][1] === "number" ? rows[i][1] : 0);
+  const ok = (i) => rows[i];
+  return {
+    new: d.new.filter(ok).map((i) => [i, ""]).sort((a, b) => rate(b[0]) - rate(a[0])),
+    up: d.up.filter(([i]) => ok(i)).map(([i, p]) => [i, `코드 <s>${esc(p)}</s> → <b class="up">${esc(rows[i][1])}</b>`, rate(i) - p]).sort((a, b) => b[2] - a[2]),
+    down: d.down.filter(([i]) => ok(i)).map(([i, p]) => [i, `코드 <s>${esc(p)}</s> → <b class="down">${esc(rows[i][1])}</b>`, rate(i) - p]).sort((a, b) => a[2] - b[2]),
+    price: d.price.filter(([i]) => ok(i)).map(([i, p]) => [i, `약가 <s>${esc(won(p))}</s> → <b>${esc(won(rows[i][5]))}</b>`]),
+  };
+}
+function renderDiff() {
+  const d = DATA.diff, L = diffLists();
+  const secs = [["new", "새로 들어온 품목"], ["up", "요율이 오른 품목"], ["down", "요율이 내린 품목"], ["price", "약가가 바뀐 품목"]];
+  const total = secs.reduce((n, [k]) => n + L[k].length, 0) + d.gone.length;
+  $("meta").innerHTML = `<span><b>${total.toLocaleString()}</b>건 변동</span><span>${esc(d.label)} 대비</span>`;
+  let out = "";
+  for (const [k, title] of secs) {
+    const items = L[k];
+    if (!items.length) continue;
+    const n = diffShown[k] || DIFF_STEP;
+    out += `<h2>${title}<span>${items.length.toLocaleString()}건</span></h2>` + items.slice(0, n).map(([i, note]) => card(rows[i], note)).join("");
+    if (items.length > n) out += `<button class="more" data-dmore="${k}">${Math.min(items.length - n, DIFF_STEP)}건 더 보기 (남은 ${(items.length - n).toLocaleString()}건)</button>`;
+  }
+  if (d.gone.length) {
+    const n = diffShown.gone || DIFF_STEP;
+    out += `<h2>이번 달 빠진 품목<span>${d.gone.length.toLocaleString()}건</span></h2>` + d.gone.slice(0, n).map(([name, co]) =>
+      `<div class="gone-item"><span class="name">${esc(name)}</span><span class="co">${esc(co)}</span></div>`).join("");
+    if (d.gone.length > n) out += `<button class="more" data-dmore="gone">${Math.min(d.gone.length - n, DIFF_STEP)}건 더 보기 (남은 ${(d.gone.length - n).toLocaleString()}건)</button>`;
+  }
+  $("list").innerHTML = out || `<p class="empty">지난달과 달라진 품목이 없어요.</p>`;
+}
+
 function renderFav() {
   const pos = new Map(rows.map((r, i) => [favKey(r), i]));
   const found = favs.filter((k) => pos.has(k));
   const missing = favs.length - found.length;
-  $("meta").innerHTML = `<span><b>${found.length}</b>개 즐겨찾기</span><span>☆를 누르면 추가·해제</span>`;
+  $("meta").innerHTML = `<span><b>${found.length}</b>개 즐겨찾기</span>`;
   const note = missing
     ? `<div class="fav-missing"><span>즐겨찾기 ${missing}개는 이번 요율표에 없어요.</span><button type="button" id="fav-clean">정리</button></div>`
     : "";
@@ -319,14 +425,20 @@ function renderFav() {
 
 function render() {
   if (!DATA) return;
-  for (const t of ["search", "hist", "fav"]) $("tab-" + t).setAttribute("aria-selected", state.tab === t);
+  // 이달 변동 탭은 지난달 자료가 있을 때만, 고객용 화면에서는 숨김(요율이 나옴)
+  $("tab-diff").hidden = !DATA.diff || cust;
+  if (state.tab === "diff" && $("tab-diff").hidden) state.tab = "search";
+  for (const t of ["search", "hist", "fav", "diff"]) $("tab-" + t).setAttribute("aria-selected", state.tab === t);
   $("searchrow").hidden = $("filters").hidden = $("extras-more").hidden = state.tab !== "search";
+  $("grp").hidden = state.tab !== "search" || !(DATA.groups || []).length;
+  $("grp").value = state.grp;
   $("add-cond").hidden = state.extra.length >= MAX_EXTRA;
   $("clear").hidden = !state.q;
   $("co-clear").hidden = !state.co;
   document.querySelectorAll("#filters .chip").forEach((c) => c.setAttribute("aria-pressed", c.dataset.mfg === state.mfg));
   if (state.tab === "search") renderSearch();
   else if (state.tab === "hist") renderHist();
+  else if (state.tab === "diff") renderDiff();
   else renderFav();
   save();
 }
@@ -340,20 +452,20 @@ try { hist = JSON.parse(store.get("mr-hist") || "[]"); } catch (e) {}
 if (!Array.isArray(hist)) hist = [];
 hist = hist.filter((h) => h && typeof h.q === "string").slice(0, HIST_MAX);
 const saveHist = () => store.set("mr-hist", JSON.stringify(hist));
-const histKey = (h) => JSON.stringify([h.q, h.ing || "", h.co || "", h.mfg || "all", h.extra || []]);
+const histKey = (h) => JSON.stringify([h.q, h.ing || "", h.co || "", h.mfg || "all", h.extra || [], h.grp || ""]);
 
 function recordHist() {
   if (state.tab !== "search") return;
   const e = {
-    q: state.q.trim(), ing: state.ing, co: state.co.trim(), mfg: state.mfg,
+    q: state.q.trim(), ing: state.ing, co: state.co.trim(), mfg: state.mfg, grp: state.grp,
     extra: state.extra.filter((x) => x.q.trim()).map((x) => ({ op: x.op, q: x.q.trim() })), t: Date.now(),
   };
-  if (!e.q && !e.co && !e.extra.length) return;  // 조건이 하나도 없으면 남기지 않음
+  if (!e.q && !e.co && !e.grp && !e.extra.length) return;  // 조건이 하나도 없으면 남기지 않음
   if (!filtered().length) return;                // 결과가 없는 검색은 남기지 않음
   const top = hist[0];
   // 같은 검색을 이어서 타이핑한 경우(글리 → 글리프)는 앞 기록을 덮어써서 기록이 길어지지 않게
   if (top && e.t - top.t < 20000 && top.q && e.q.startsWith(top.q)
-      && JSON.stringify([top.co, top.mfg, top.extra]) === JSON.stringify([e.co, e.mfg, e.extra])) hist.shift();
+      && JSON.stringify([top.co, top.mfg, top.extra, top.grp || ""]) === JSON.stringify([e.co, e.mfg, e.extra, e.grp])) hist.shift();
   hist = [e, ...hist.filter((h) => histKey(h) !== histKey(e))].slice(0, HIST_MAX);
   saveHist();
 }
@@ -362,7 +474,7 @@ const histSoon = () => { clearTimeout(histTimer); histTimer = setTimeout(recordH
 // 검색 칸·필터·추가조건을 만지거나 목록의 성분 칩 등을 눌렀을 때만 기록 대상 (앱을 열 때 복원되는 값은 제외)
 for (const ev of ["input", "change", "click"]) {
   document.addEventListener(ev, (e) => {
-    if (state.tab === "search" && e.target.closest && e.target.closest("#searchrow, #filters, #extras, #extras-more, #list [data-q], #list #more")) histSoon();
+    if (state.tab === "search" && e.target.closest && e.target.closest("#searchrow, #filters, #extras, #extras-more, #grp, #list [data-q], #list [data-g], #list #more")) histSoon();
   }, true);
 }
 
@@ -371,7 +483,7 @@ const histTime = (t) => {
   return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 function renderHist() {
-  $("meta").innerHTML = `<span><b>${hist.length}</b>개 기록</span><span>누르면 그 조건으로 다시 검색</span>`;
+  $("meta").innerHTML = `<span><b>${hist.length}</b>개 기록</span>`;
   if (!hist.length) {
     $("list").innerHTML = `<p class="empty">아직 검색 기록이 없어요.<br>검색하면 여기에 자동으로 쌓여요.</p>`;
     return;
@@ -379,6 +491,7 @@ function renderHist() {
   const sub = (h) => [
     ...(h.extra || []).map((x) => (x.op === "or" ? "또는 " : "그리고 ") + x.q),
     h.co ? "제약사 " + h.co : "",
+    h.grp ? "약효군 " + h.grp : "",
     h.mfg === "self" ? "자체생산" : h.mfg === "consigned" ? "위탁생산" : "",
     h.ing ? "같은 성분만" : "",
   ].filter(Boolean).join(" · ");
@@ -390,15 +503,15 @@ function renderHist() {
     </div>`).join("");
 }
 function restoreHist(h) {
-  Object.assign(state, { tab: "search", q: h.q, ing: h.ing || "", co: h.co || "", mfg: h.mfg || "all", extra: (h.extra || []).slice(0, MAX_EXTRA).map((x) => ({ op: x.op === "or" ? "or" : "and", q: x.q })), shown: PAGE });
-  $("q").value = state.q; $("co").value = state.co;
+  Object.assign(state, { tab: "search", q: h.q, ing: h.ing || "", co: h.co || "", grp: (DATA.groups || []).includes(h.grp) ? h.grp : "", mfg: h.mfg || "all", extra: (h.extra || []).slice(0, MAX_EXTRA).map((x) => ({ op: x.op === "or" ? "or" : "and", q: x.q })), shown: PAGE });
+  $("q").value = state.q; $("co").value = state.co; $("grp").value = state.grp;
   drawExtras(); render(); window.scrollTo(0, 0); histSoon();
 }
 
 function search(q, exact) {
   // 즐겨찾기 탭에서 품목을 눌렀을 때는 검색 탭에 남아 있던 제약사·생산형태 조건 때문에
   // 그 품목이 안 보일 수 있으므로 조건을 풀고 찾는다. 검색 탭 안의 성분 칩은 조건을 그대로 둔다.
-  if (state.tab !== "search") { state.co = ""; state.mfg = "all"; $("co").value = ""; state.extra = []; drawExtras(); }
+  if (state.tab !== "search") { state.co = ""; state.mfg = "all"; state.grp = ""; $("co").value = ""; state.extra = []; drawExtras(); }
   state.q = q; state.ing = exact ? q : ""; state.tab = "search"; state.shown = PAGE;
   $("q").value = q; render(); window.scrollTo(0, 0);
 }
@@ -416,12 +529,58 @@ $("sort").addEventListener("change", (e) => { state.sort = e.target.value; state
 $("tab-search").addEventListener("click", () => { state.tab = "search"; render(); });
 // 전체리셋: 검색어·추가조건·제약사·생산형태·정렬을 모두 처음 상태로 (즐겨찾기는 그대로)
 $("reset-all").addEventListener("click", () => {
-  Object.assign(state, { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", shown: PAGE });
-  $("q").value = ""; $("co").value = ""; $("sort").value = "rate";
+  Object.assign(state, { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", shown: PAGE });
+  $("q").value = ""; $("co").value = ""; $("sort").value = "rate"; $("grp").value = "";
   drawExtras(); render(); window.scrollTo(0, 0);
 });
 $("tab-fav").addEventListener("click", () => { state.tab = "fav"; render(); window.scrollTo(0, 0); });
 $("tab-hist").addEventListener("click", () => { state.tab = "hist"; render(); window.scrollTo(0, 0); });
+$("tab-diff").addEventListener("click", () => { state.tab = "diff"; render(); window.scrollTo(0, 0); });
+$("grp").addEventListener("change", (e) => { state.grp = e.target.value; state.shown = PAGE; render(); });
+
+// 약효군 칩을 누르면 그 약효군만 보기 (검색 화면에서는 다른 조건은 그대로, 다른 탭에서는 조건을 풀고 이동)
+function goGroup(name) {
+  if (state.tab !== "search") {
+    Object.assign(state, { q: "", ing: "", co: "", mfg: "all", extra: [] });
+    $("q").value = ""; $("co").value = ""; drawExtras();
+  }
+  state.grp = name; state.tab = "search"; state.shown = PAGE;
+  render(); window.scrollTo(0, 0);
+}
+
+// 고객용 화면 켜기·끄기
+function applyCust() {
+  document.body.classList.toggle("cust", cust);
+  $("cust").setAttribute("aria-pressed", cust);
+  $("cust").textContent = cust ? "요율 숨김 중" : "요율 숨기기";
+}
+$("cust").addEventListener("click", () => {
+  cust = !cust; store.set("mr-cust", cust ? "1" : "0");
+  applyCust(); render();
+});
+applyCust();
+
+// 제품 정보 공유: 요율(코드)은 절대 넣지 않는다 - 원장님·약국에 보내도 되는 정보만
+function shareText(r) {
+  const [ing, , co, , name, price, orig, ins, pack, useIdx, effIdx, , bio] = r;
+  const head = [
+    name, co ? `제약사: ${co}` : "", ing ? `성분: ${ing}` : "", orig ? `오리지널: ${orig}` : "", bio ? `생동성시험: ${bio}` : "",
+    price !== "" && price != null ? `약가: ${won(price)}` : "", pack ? `포장: ${String(pack).replace(/\s*,\s*/g, ", ")}` : "",
+    ins ? `보험코드: ${ins}` : "",
+  ].filter(Boolean).join("\n");
+  const eff = textAt(effIdx), use = textAt(useIdx);
+  return [head, eff ? `[효능효과]\n${eff}` : "", use ? `[용법용량]\n${use}` : ""].filter(Boolean).join("\n\n");
+}
+async function shareRow(r) {
+  const text = shareText(r);
+  try {
+    if (navigator.share) { await navigator.share({ title: r[4], text }); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("제품 정보를 복사했어요. 붙여넣어 보내세요. (코드·요율은 빠져 있어요)");
+  } catch (e) { toast("이 브라우저에서는 공유할 수 없어요."); }
+}
 $("filters").addEventListener("click", (e) => {
   const c = e.target.closest(".chip");
   if (!c) return;
@@ -433,6 +592,12 @@ $("list").addEventListener("click", (e) => {
   const hd = e.target.closest("[data-hd]");
   if (hd) { hist.splice(+hd.dataset.hd, 1); saveHist(); renderHist(); return; }
   if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
+  const sh = e.target.closest("[data-share]");
+  if (sh) { const r = BYKEY.get(sh.dataset.share); if (r) shareRow(r); return; }
+  const gc = e.target.closest("[data-g]");
+  if (gc) { goGroup(gc.dataset.g); return; }
+  const dm = e.target.closest("[data-dmore]");
+  if (dm) { diffShown[dm.dataset.dmore] = (diffShown[dm.dataset.dmore] || DIFF_STEP) + DIFF_STEP; renderDiff(); return; }
   const f = e.target.closest("[data-fav]");
   if (f) {
     toggleFav(f.dataset.fav);
