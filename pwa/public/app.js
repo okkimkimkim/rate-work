@@ -678,23 +678,3 @@ $("sort").value = state.sort;
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 startApp();
 
-
-// 상단 연락처 버튼: 누르면 대표 번호가 나오고, 번호를 누르면 전화가 걸린다.
-const CONTACT_TEL = "010-8512-5558";
-document.querySelectorAll(".ct").forEach((b) => b.addEventListener("click", () => {
-  const on = b.getAttribute("aria-pressed") === "true";
-  document.querySelectorAll(".ct").forEach((x) => x.setAttribute("aria-pressed", "false"));
-  if (on) { $("ct-pop").hidden = true; return; }
-  b.setAttribute("aria-pressed", "true");
-  $("ct-label").textContent = b.dataset.ct;
-  $("ct-pop").hidden = false;
-}));
-$("ct-close").addEventListener("click", () => {
-  $("ct-pop").hidden = true;
-  document.querySelectorAll(".ct").forEach((x) => x.setAttribute("aria-pressed", "false"));
-});
-$("ct-copy").addEventListener("click", () => {
-  const done = () => toast("번호를 복사했어요");
-  if (navigator.clipboard) navigator.clipboard.writeText(CONTACT_TEL).then(done, () => toast(CONTACT_TEL));
-  else toast(CONTACT_TEL);
-});
