@@ -13,6 +13,8 @@ const isCho = (t) => /^[ㄱ-ㅎ]+$/.test(t);
 const KO = new Intl.Collator("ko");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 // 숫자가 아닌 약가(예: "비급여")가 오면 NaN원 대신 적힌 그대로 보여준다
+// 카드·공유 글에서 약가 0(엑셀에 0으로 적힌 약 2천 행, 대개 급여 삭제·판매중단)은 "0원" 대신 비워 둔다(2026-12-24)
+const hasPrice = (v) => v !== "" && v != null && v !== 0;
 const won = (v) => (v === "" || v == null ? "" : Number.isFinite(Number(v)) ? Number(v).toLocaleString("ko-KR") + "원" : String(v));
 
 const store = {
@@ -252,6 +254,7 @@ function setData(d) {
   const list = (d.groups || []).map((g, i) => [g, counts[i] || 0]).sort((a, b) => KO.compare(a[0], b[0]));
   $("grp").innerHTML = `<option value="">약효군 전체</option>` + list.map(([g, n]) => `<option value="${esc(g)}">${esc(g)} (${n})</option>`).join("");
   if (state.grp && !(d.groups || []).includes(state.grp)) state.grp = "";
+  if (state.orig && !rows.some((r) => r[6] === state.orig)) state.orig = "";
   $("grp").value = state.grp;
   $("src").textContent = d.source || "";
   render();
@@ -260,7 +263,7 @@ function setData(d) {
 // extra: 추가조건 [{op: "and"|"or", q}] - 검색어 칸 아래에 최대 MAX_EXTRA줄
 const MAX_EXTRA = 3;
 // ing: 성분 칩을 눌렀을 때의 정확한 성분명 - 값이 있으면 맨 위 검색란은 A열이 이 값과 똑같은 행만 찾는다
-let state = { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", shown: PAGE };
+let state = { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", orig: "", shown: PAGE };
 try { Object.assign(state, JSON.parse(store.get("rate-ui") || "{}"), { shown: PAGE }); } catch (e) {}
 if (!Array.isArray(state.extra)) state.extra = [];
 if (state.sort !== "rate" && state.sort !== "price") state.sort = "rate"; // 예전의 "기본순"(base)은 2026-12에 없앰 → 코드순
@@ -268,8 +271,9 @@ state.extra = state.extra.filter((x) => x && (x.op === "and" || x.op === "or")).
   .map((x) => ({ op: x.op, q: String(x.q ?? "") }));
 if (state.ing !== state.q) state.ing = "";
 if (typeof state.grp !== "string") state.grp = "";
+if (typeof state.orig !== "string") state.orig = "";
 if (state.tab !== "fav") state.tab = "search"; // 예전의 'O월 변동' 탭은 2026-11에 없앰
-const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing, grp: state.grp }));
+const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing, grp: state.grp, orig: state.orig }));
 
 // 즐겨찾기: 이 폰에만 저장. 보험코드로 기억해서 2달마다 데이터가 바뀌어도 그대로 남는다
 // (보험코드는 행마다 유일 - 앞에 D가 붙은 다른 유통채널 행도 따로 구분됨). 최근에 추가한 것이 앞.
@@ -308,14 +312,14 @@ function card(r, note) {
   return `<article class="card">
     <div class="body">
       <div class="namerow"><span class="name">${esc(name)}</span><button type="button" class="share" data-share="${esc(k)}" aria-label="제품 정보 공유(요율 제외)">공유</button><button type="button" class="fav" data-fav="${esc(k)}" aria-pressed="${on}" aria-label="즐겨찾기">${on ? "★" : "☆"}</button></div>
-      <div class="co">${esc(co)}${price !== "" && price != null ? ` · <span class="price">${won(price)}</span>` : ""}</div>
+      <div class="co">${esc(co)}${hasPrice(price) ? ` · <span class="price">${won(price)}</span>` : ""}</div>
       <div class="chips">
         ${ing ? `<button class="ing" data-q="${esc(ing)}">${esc(ing)}</button>` : ""}
         <span class="mfg ${mfgCls}">${mfg ? esc(mfg) : "제조형태 확인불가"}</span>
         ${bio ? `<span class="bio">${esc(bio)}</span>` : ""}
         ${gname ? `<button type="button" class="grpchip" data-g="${esc(gname)}">${esc(gname)}</button>` : ""}
       </div>
-      ${orig ? `<div class="line">오리지널: ${esc(orig)}</div>` : ""}
+      ${orig ? `<div class="line">오리지널: <button type="button" class="origbtn" data-o="${esc(orig)}" aria-label="${esc(orig)}의 대체 제품 모아 보기">${esc(orig)}</button></div>` : ""}
       ${ins ? `<div class="line">보험 ${esc(ins)}</div>` : ""}
       ${note ? `<div class="diffnote">${note}</div>` : ""}
       ${foldBox("효능효과", textAt(effIdx))}
@@ -341,7 +345,7 @@ function filtered() {
   const gi = state.grp ? (DATA.groups || []).indexOf(state.grp) : -1;
   const idx = [];
   for (let i = 0; i < rows.length; i++) {
-    if ((co && !coNorm[i].includes(co)) || (mfg !== "all" && mfgKind(rows[i][3]) !== mfg) || (state.grp && rows[i][11] !== gi)) continue;
+    if ((co && !coNorm[i].includes(co)) || (mfg !== "all" && mfgKind(rows[i][3]) !== mfg) || (state.grp && rows[i][11] !== gi) || (state.orig && rows[i][6] !== state.orig)) continue;
     let ok = true;
     conds.forEach((c, k) => {
       const hit = c.exact ? rows[i][0] === c.exact : c.terms.every((t) => (isCho(t) ? cho[i] : hay[i]).includes(t));
@@ -361,12 +365,12 @@ function filtered() {
 function renderSearch() {
   const idx = filtered();
   const conds = conditions();
-  const filtering = conds.length || state.co || state.grp || state.mfg !== "all";
-  $("meta").innerHTML = `<span><b>${idx.length.toLocaleString()}</b>건${filtering ? "" : ` (전체)`}</span>${state.ing ? `<button type="button" id="ing-off" class="ing-off">같은 성분만 · 복합제도 보기</button>` : ""}`;
+  const filtering = conds.length || state.co || state.grp || state.orig || state.mfg !== "all";
+  $("meta").innerHTML = `<span><b>${idx.length.toLocaleString()}</b>건${filtering ? "" : ` (전체)`}</span>${state.ing ? `<button type="button" id="ing-off" class="ing-off">같은 성분만 · 복합제도 보기</button>` : ""}${state.orig ? `<button type="button" id="orig-off" class="ing-off orig-off">오리지널 ${esc(state.orig)} 대체 ×</button>` : ""}`;
   if (!idx.length) {
     const qText = [state.q.trim(), ...state.extra.filter((x) => x.q.trim()).map((x) => (x.op === "or" ? "또는 " : "그리고 ") + x.q.trim())]
       .filter(Boolean).join(" ");
-    const what = [qText, state.co, state.grp, state.mfg === "self" ? "자체생산" : state.mfg === "consigned" ? "위탁생산" : ""].filter(Boolean).join(" · ");
+    const what = [qText, state.orig ? "오리지널 " + state.orig : "", state.co, state.grp, state.mfg === "self" ? "자체생산" : state.mfg === "consigned" ? "위탁생산" : ""].filter(Boolean).join(" · ");
     $("list").innerHTML = `<p class="empty">“${esc(what)}”에 맞는 품목이 없습니다.<br>띄어쓰기를 바꾸거나 조건을 줄여 보세요.</p>`;
     return;
   }
@@ -452,20 +456,20 @@ try { hist = JSON.parse(store.get("mr-hist") || "[]"); } catch (e) {}
 if (!Array.isArray(hist)) hist = [];
 hist = hist.filter((h) => h && typeof h.q === "string").slice(0, HIST_MAX);
 const saveHist = () => store.set("mr-hist", JSON.stringify(hist));
-const histKey = (h) => JSON.stringify([h.q, h.ing || "", h.co || "", h.mfg || "all", h.extra || [], h.grp || ""]);
+const histKey = (h) => JSON.stringify([h.q, h.ing || "", h.co || "", h.mfg || "all", h.extra || [], h.grp || "", h.orig || ""]);
 
 function recordHist() {
   if (state.tab !== "search") return;
   const e = {
-    q: state.q.trim(), ing: state.ing, co: state.co.trim(), mfg: state.mfg, grp: state.grp,
+    q: state.q.trim(), ing: state.ing, co: state.co.trim(), mfg: state.mfg, grp: state.grp, orig: state.orig,
     extra: state.extra.filter((x) => x.q.trim()).map((x) => ({ op: x.op, q: x.q.trim() })), t: Date.now(),
   };
-  if (!e.q && !e.co && !e.grp && !e.extra.length) return;  // 조건이 하나도 없으면 남기지 않음
+  if (!e.q && !e.co && !e.grp && !e.orig && !e.extra.length) return;  // 조건이 하나도 없으면 남기지 않음
   if (!filtered().length) return;                // 결과가 없는 검색은 남기지 않음
   const top = hist[0];
   // 같은 검색을 이어서 타이핑한 경우(글리 → 글리프)는 앞 기록을 덮어써서 기록이 길어지지 않게
   if (top && e.t - top.t < 20000 && top.q && e.q.startsWith(top.q)
-      && JSON.stringify([top.co, top.mfg, top.extra, top.grp || ""]) === JSON.stringify([e.co, e.mfg, e.extra, e.grp])) hist.shift();
+      && JSON.stringify([top.co, top.mfg, top.extra, top.grp || "", top.orig || ""]) === JSON.stringify([e.co, e.mfg, e.extra, e.grp, e.orig])) hist.shift();
   hist = [e, ...hist.filter((h) => histKey(h) !== histKey(e))].slice(0, HIST_MAX);
   saveHist();
 }
@@ -474,7 +478,7 @@ const histSoon = () => { clearTimeout(histTimer); histTimer = setTimeout(recordH
 // 검색 칸·필터·추가조건을 만지거나 목록의 성분 칩 등을 눌렀을 때만 기록 대상 (앱을 열 때 복원되는 값은 제외)
 for (const ev of ["input", "change", "click"]) {
   document.addEventListener(ev, (e) => {
-    if (state.tab === "search" && e.target.closest && e.target.closest("#searchrow, #filters, #extras, #extras-more, #grp, #list [data-q], #list [data-g], #list #more")) histSoon();
+    if (state.tab === "search" && e.target.closest && e.target.closest("#searchrow, #filters, #extras, #extras-more, #grp, #list [data-q], #list [data-g], #list [data-o], #list #more")) histSoon();
   }, true);
 }
 
@@ -491,19 +495,20 @@ function renderHist() {
   const sub = (h) => [
     ...(h.extra || []).map((x) => (x.op === "or" ? "또는 " : "그리고 ") + x.q),
     h.co ? "제약사 " + h.co : "",
+    h.orig ? "오리지널 " + h.orig + " 대체" : "",
     h.grp ? "약효군 " + h.grp : "",
     h.mfg === "self" ? "자체생산" : h.mfg === "consigned" ? "위탁생산" : "",
     h.ing ? "같은 성분만" : "",
   ].filter(Boolean).join(" · ");
   $("list").innerHTML = `<div class="fav-missing"><span>이 폰에만 저장돼요 (최대 ${HIST_MAX}개)</span><button type="button" id="hist-clear">전체 삭제</button></div>`
     + hist.map((h, i) => `<div class="hist-item">
-      <button type="button" class="hist-go" data-h="${i}"><span class="hist-q">${esc(h.q || "(검색어 없음)")}</span>${sub(h) ? `<span class="hist-sub">${esc(sub(h))}</span>` : ""}</button>
+      <button type="button" class="hist-go" data-h="${i}"><span class="hist-q">${esc(h.q || (h.orig ? "오리지널 대체" : "(검색어 없음)"))}</span>${sub(h) ? `<span class="hist-sub">${esc(sub(h))}</span>` : ""}</button>
       <span class="hist-time">${histTime(h.t)}</span>
       <button type="button" class="hist-del" data-hd="${i}" aria-label="이 기록 지우기">×</button>
     </div>`).join("");
 }
 function restoreHist(h) {
-  Object.assign(state, { tab: "search", q: h.q, ing: h.ing || "", co: h.co || "", grp: (DATA.groups || []).includes(h.grp) ? h.grp : "", mfg: h.mfg || "all", extra: (h.extra || []).slice(0, MAX_EXTRA).map((x) => ({ op: x.op === "or" ? "or" : "and", q: x.q })), shown: PAGE });
+  Object.assign(state, { tab: "search", q: h.q, ing: h.ing || "", co: h.co || "", grp: (DATA.groups || []).includes(h.grp) ? h.grp : "", orig: h.orig && rows.some((r) => r[6] === h.orig) ? h.orig : "", mfg: h.mfg || "all", extra: (h.extra || []).slice(0, MAX_EXTRA).map((x) => ({ op: x.op === "or" ? "or" : "and", q: x.q })), shown: PAGE });
   $("q").value = state.q; $("co").value = state.co; $("grp").value = state.grp;
   drawExtras(); render(); window.scrollTo(0, 0); histSoon();
 }
@@ -511,7 +516,7 @@ function restoreHist(h) {
 function search(q, exact) {
   // 즐겨찾기 탭에서 품목을 눌렀을 때는 검색 탭에 남아 있던 제약사·생산형태 조건 때문에
   // 그 품목이 안 보일 수 있으므로 조건을 풀고 찾는다. 검색 탭 안의 성분 칩은 조건을 그대로 둔다.
-  if (state.tab !== "search") { state.co = ""; state.mfg = "all"; state.grp = ""; $("co").value = ""; state.extra = []; drawExtras(); }
+  if (state.tab !== "search") { state.co = ""; state.mfg = "all"; state.grp = ""; state.orig = ""; $("co").value = ""; state.extra = []; drawExtras(); }
   state.q = q; state.ing = exact ? q : ""; state.tab = "search"; state.shown = PAGE;
   $("q").value = q; render(); window.scrollTo(0, 0);
 }
@@ -529,7 +534,7 @@ $("sort").addEventListener("change", (e) => { state.sort = e.target.value; state
 $("tab-search").addEventListener("click", () => { state.tab = "search"; render(); });
 // 전체리셋: 검색어·추가조건·제약사·생산형태·정렬을 모두 처음 상태로 (즐겨찾기는 그대로)
 $("reset-all").addEventListener("click", () => {
-  Object.assign(state, { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", shown: PAGE });
+  Object.assign(state, { tab: "search", q: "", co: "", sort: "rate", mfg: "all", extra: [], ing: "", grp: "", orig: "", shown: PAGE });
   $("q").value = ""; $("co").value = ""; $("sort").value = "rate"; $("grp").value = "";
   drawExtras(); render(); window.scrollTo(0, 0);
 });
@@ -541,10 +546,18 @@ $("grp").addEventListener("change", (e) => { state.grp = e.target.value; state.s
 // 약효군 칩을 누르면 그 약효군만 보기 (검색 화면에서는 다른 조건은 그대로, 다른 탭에서는 조건을 풀고 이동)
 function goGroup(name) {
   if (state.tab !== "search") {
-    Object.assign(state, { q: "", ing: "", co: "", mfg: "all", extra: [] });
+    Object.assign(state, { q: "", ing: "", co: "", mfg: "all", extra: [], orig: "" });
     $("q").value = ""; $("co").value = ""; drawExtras();
   }
   state.grp = name; state.tab = "search"; state.shown = PAGE;
+  render(); window.scrollTo(0, 0);
+}
+
+// 오리지널 이름을 누르면 그 오리지널의 대체 제품(같은 대조의약품)만 모아 보기 (2026-12-24)
+// 다른 조건은 모두 풀고 오리지널만 남긴다 - 이어서 검색칸에 "20mg"처럼 쳐서 좁힐 수 있음. 정렬은 그대로(기본 코드순)
+function goOrig(name) {
+  Object.assign(state, { tab: "search", q: "", ing: "", co: "", mfg: "all", extra: [], grp: "", orig: name, shown: PAGE });
+  $("q").value = ""; $("co").value = ""; drawExtras();
   render(); window.scrollTo(0, 0);
 }
 
@@ -565,7 +578,7 @@ function shareText(r) {
   const [ing, , co, , name, price, orig, ins, pack, useIdx, effIdx, , bio] = r;
   const head = [
     name, co ? `제약사: ${co}` : "", ing ? `성분: ${ing}` : "", orig ? `오리지널: ${orig}` : "", bio ? `생동성시험: ${bio}` : "",
-    price !== "" && price != null ? `약가: ${won(price)}` : "", pack ? `포장: ${String(pack).replace(/\s*,\s*/g, ", ")}` : "",
+    hasPrice(price) ? `약가: ${won(price)}` : "", pack ? `포장: ${String(pack).replace(/\s*,\s*/g, ", ")}` : "",
     ins ? `보험코드: ${ins}` : "",
   ].filter(Boolean).join("\n");
   const eff = textAt(effIdx), use = textAt(useIdx);
@@ -594,6 +607,8 @@ $("list").addEventListener("click", (e) => {
   if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
   const sh = e.target.closest("[data-share]");
   if (sh) { const r = BYKEY.get(sh.dataset.share); if (r) shareRow(r); return; }
+  const oc = e.target.closest("[data-o]");
+  if (oc) { goOrig(oc.dataset.o); return; }
   const gc = e.target.closest("[data-g]");
   if (gc) { goGroup(gc.dataset.g); return; }
   const dm = e.target.closest("[data-dmore]");
@@ -622,6 +637,7 @@ $("list").addEventListener("click", (e) => {
   search(t.dataset.q, t.classList.contains("ing"));
 });
 $("meta").addEventListener("click", (e) => {
+  if (e.target.closest("#orig-off")) { state.orig = ""; state.shown = PAGE; render(); histSoon(); return; }
   if (!e.target.closest("#ing-off")) return;
   state.ing = ""; state.shown = PAGE; render();
 });
@@ -674,6 +690,21 @@ drawExtras();
 $("q").value = state.q;
 $("co").value = state.co;
 $("sort").value = state.sort;
+
+// 아래로 스크롤하면 위쪽 메뉴(헤더)를 접고, 위로 조금만 올려도 다시 보이게 (2026-12-24)
+// 검색칸에 입력 중이거나 맨 위 근처면 항상 보임
+{
+  const hdr = document.querySelector("#app header");
+  let lastY = scrollY;
+  const showHdr = (on) => hdr.classList.toggle("hdr-off", !on);
+  addEventListener("scroll", () => {
+    const y = scrollY, a = document.activeElement;
+    if (y < hdr.offsetHeight || (a && hdr.contains(a) && /^(INPUT|SELECT)$/.test(a.tagName))) { showHdr(true); lastY = y; return; }
+    if (y > lastY + 10) { showHdr(false); lastY = y; }
+    else if (y < lastY - 10) { showHdr(true); lastY = y; }
+  }, { passive: true });
+  hdr.addEventListener("focusin", () => showHdr(true));
+}
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 startApp();

@@ -39,7 +39,9 @@ header {
   position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
   background: var(--bg); padding: 12px 16px 10px; border-bottom: 1px solid var(--line);
   display: grid; gap: 10px;
+  transition: transform .2s ease;
 }
+header.hdr-off { transform: translateY(calc(-100% - env(safe-area-inset-top, 0px))); }
 .titlebar { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; flex: none; }
 .src { font-size: 12px; color: var(--muted); text-align: right; }
@@ -203,3 +205,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; a
 
 .contact-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 2px; padding: 8px 12px; border-radius: 10px; background: var(--ink); color: var(--surface); font-size: 14px; font-weight: 700; text-decoration: none; }
 .contact-btn span { font-weight: 500; font-size: 13px; opacity: .9; white-space: nowrap; }
+.contact-btn b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (max-width: 350px) { .contact-btn { font-size: 12.5px; padding: 8px 10px; gap: 6px; } .contact-btn span { font-size: 12px; } }
+.origbtn { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline dotted; cursor: pointer; font: inherit; text-align: left; }
+.orig-off { text-align: left; }
