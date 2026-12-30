@@ -680,7 +680,7 @@ function renderSupBody(all = supAll()) {
   if (!list.length) { $("sup-body").innerHTML = `<p class="empty">맞는 품목이 없어요.${state.supAll ? "" : "<br>[전체]를 눌러 보세요."}</p>`; return; }
   const rateTxt = (i) => `<span class="sup-rate">코드 ${esc(rows[i][1])}</span>`;
   $("sup-body").innerHTML = list.slice(0, supShown).map(([g, x]) => `<section class="sup-grp">
-      <h3>${esc(g.name)}</h3>
+      <div class="sup-h"><h3>${esc(g.name)}</h3><button type="button" class="share" data-supshare="${SUP.groups.indexOf(g)}" aria-label="공급부족 대체 안내 공유(요율 제외)">공유</button></div>
       ${g.items.map((it) => `<div class="sup-item">
         <div class="sup-main"><span class="sup-name">${esc(it.name)}</span><span class="sup-meta">${esc(it.meta)}</span>
         ${SEQROWS.has(it.seq) ? `<span class="sup-mine">요율표 품목 ${rateTxt(SEQROWS.get(it.seq)[0])}</span>` : ""}</div>
@@ -694,6 +694,27 @@ function renderSupBody(all = supAll()) {
   const more = $("sup-more");
   if (more) more.onclick = () => { supShown += SUP_STEP; renderSupBody(); };
 }
+// 공급부족 대체 안내 공유(2026-12-30): 원장님께 보내는 글. 코드(요율)는 절대 넣지 않는다.
+// 대체 품목은 요율표 안의 같은 성분·함량·공급 보고 없는 제품을 코드순으로 최대 10개(순서만 코드순, 숫자는 안 나감)
+const SUP_SHARE_MAX = 10;
+function supShareText(g) {
+  const { alts } = supInfo(g);
+  const at = new Date(SUP.at);
+  const lines = [`[공급부족 안내] ${g.name}`, ""];
+  for (const it of g.items) lines.push(`- ${it.name}`, `  ${SUP_LABEL[it.st] || "공급부족"}${it.meta ? " · " + it.meta : ""}`);
+  lines.push(`※ 식약처 의약품안전나라 보고 기준(${at.getMonth() + 1}/${at.getDate()} 확인). 정상화 예상일은 제약사 보고라 달라질 수 있어요.`);
+  if (alts.length) {
+    lines.push("", "같은 성분·함량, 공급 보고 없는 제품");
+    for (const i of alts.slice(0, SUP_SHARE_MAX)) {
+      const r = rows[i];
+      lines.push(`- ${r[4]} · ${r[2]}${hasPrice(r[5]) ? ` · 약가 ${won(r[5])}` : ""}${r[7] ? ` · 보험코드 ${r[7]}` : ""}`);
+    }
+    if (alts.length > SUP_SHARE_MAX) lines.push(`외 ${alts.length - SUP_SHARE_MAX}개`);
+    lines.push("※ 대체조제 가능 여부는 따로 확인해 주세요.");
+  }
+  return lines.join("\n");
+}
+
 // 공급부족 대체 품목 모아 보기(같은 성분·함량 묶음). 다른 조건은 풀고 정렬은 그대로
 function goRep(rep, name) {
   Object.assign(state, { tab: "search", q: "", ing: "", co: "", mfg: "all", extra: [], grp: "", orig: "", rep, repName: name, shown: PAGE });
@@ -724,10 +745,10 @@ function shareText(r) {
   const eff = textAt(effIdx), use = textAt(useIdx);
   return [head, eff ? `[효능효과]\n${eff}` : "", use ? `[용법용량]\n${use}` : ""].filter(Boolean).join("\n\n");
 }
-async function shareRow(r) {
-  const text = shareText(r);
+async function shareRow(r) { return shareOut(r[4], shareText(r)); }
+async function shareOut(title, text) {
   try {
-    if (navigator.share) { await navigator.share({ title: r[4], text }); return; }
+    if (navigator.share) { await navigator.share({ title, text }); return; }
   } catch (e) { if (e && e.name === "AbortError") return; }
   try {
     await navigator.clipboard.writeText(text);
@@ -745,6 +766,8 @@ $("list").addEventListener("click", (e) => {
   const hd = e.target.closest("[data-hd]");
   if (hd) { hist.splice(+hd.dataset.hd, 1); saveHist(); renderHist(); return; }
   if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
+  const ss = e.target.closest("[data-supshare]");
+  if (ss) { const g = SUP && SUP.groups[+ss.dataset.supshare]; if (g) shareOut(g.name + " 공급부족 안내", supShareText(g)); return; }
   const sh = e.target.closest("[data-share]");
   if (sh) { const r = BYKEY.get(sh.dataset.share); if (r) shareRow(r); return; }
   const rp = e.target.closest("[data-rep]");
