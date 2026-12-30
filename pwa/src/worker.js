@@ -24,6 +24,7 @@ export default {
     try {
       if (url.pathname === "/api/activate" && request.method === "POST") return await activate(request, env);
       if (url.pathname === "/api/data" && request.method === "GET") return await data(request, env);
+      if (url.pathname === "/api/supply" && request.method === "GET") return await supply(request, env);
     } catch (e) {
       return json({ error: "server", message: "잠시 후 다시 시도해 주세요." }, 500);
     }
@@ -92,7 +93,8 @@ async function activate(request, env) {
   return json({ token, name: rec.name });
 }
 
-async function data(request, env) {
+// 토큰 확인: 통과하면 { id, rec }, 아니면 401 응답
+async function checkToken(request, env) {
   const auth = request.headers.get("authorization") || "";
   const [id, device, sig] = auth.replace(/^Bearer\s+/i, "").split(".");
   if (!id || !validDevice(device) || !sig || sig !== (await hmac(env.TOKEN_SECRET, `${id}.${device}`))) {
@@ -102,6 +104,26 @@ async function data(request, env) {
   if (!rec || !rec.active) return json({ error: "revoked", message: "사용이 중지된 코드입니다. 관리자에게 문의해 주세요." }, 401);
   if (!rec.device) return json({ error: "reset", message: "기기 등록이 초기화됐어요. 코드를 다시 입력해 주세요." }, 401);
   if (rec.device !== device) return json({ error: "device_locked", message: "다른 기기에 등록된 코드입니다. 관리자에게 기기 초기화를 요청해 주세요." }, 401);
+  return { id, rec };
+}
+
+// 공급부족·중단 목록(2026-12-30): Druginform 공개 페이지 https://druginform.kr/supply (식약처 보고를 매일 밤 갱신)를
+// 그대로 전달만 한다(해석은 폰에서 - 무료 플랜 CPU 10ms 제한). Druginform 앱은 고치지 않는다. 등록된 코드만 받을 수 있게 토큰 확인.
+const SUPPLY_URL = "https://druginform.kr/supply";
+async function supply(request, env) {
+  const ok = await checkToken(request, env);
+  if (ok instanceof Response) return ok;
+  let up;
+  try { up = await fetch(SUPPLY_URL, { headers: { "user-agent": "mine-rate/1.0 (+https://mine-rate.mine-pharm.workers.dev)" } }); }
+  catch (e) { up = null; }
+  if (!up || !up.ok) return json({ error: "upstream", message: "공급부족 목록을 지금 받을 수 없어요. 잠시 후 다시 시도해 주세요." }, 502);
+  return new Response(up.body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+async function data(request, env) {
+  const ok = await checkToken(request, env);
+  if (ok instanceof Response) return ok;
+  const { id, rec } = ok;
 
   const now = Date.now();
   if (now - (rec.last_seen || 0) > LAST_SEEN_EVERY_MS) {

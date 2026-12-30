@@ -28,6 +28,7 @@ OUT = HERE / "요율표.html"
 MFG_CACHE = HERE / "druginform_mfg.json"
 PACK_CACHE = HERE / "druginform_pack.json"
 USE_CACHE = HERE / "druginform_use.json"
+SEQ_CACHE = HERE / "druginform_seq.json"
 USE_MAX_CHARS = 1200  # 용법용량이 이보다 길면 잘라서 "…(이하 생략)"
 PWA_DATA = HERE / "pwa" / "data.json"
 # 월별 자동 비교용 지난 자료(요율이 들어 있어 git에는 올리지 않음). 시험할 때는 RATE_SNAPSHOT_DIR 로 다른 폴더를 가리킨다.
@@ -48,6 +49,23 @@ for edi, cons, chk in c.execute("SELECT edi_code, consign_entp_name, mfg_checked
     for code in edi.split(','):
         if code.strip():
             out[code.strip()] = cons or ''
+print(json.dumps(out, ensure_ascii=False))
+"""
+
+# 서버에서 실행할 읽기 전용 조회: 보험코드 → [식약처 품목번호, 같은 성분·함량 묶음의 대표 품목번호] (2026-12-30)
+# 공급부족 탭이 Druginform 공개 목록(/supply)의 품목(?item=품목번호)과 묶음 링크(/same/대표품목번호)를 요율표 행과 짝짓는 데 쓴다.
+# 대표 품목번호 = 같은 moiety_signature를 가진 판매 중 품목 중 가장 작은 번호(Druginform seo_pages.py의 /same 링크와 같은 규칙).
+SEQ_QUERY = r"""
+import json, sqlite3
+c = sqlite3.connect('file:/opt/drugapp/drugs.db?mode=ro', uri=True)
+LIVE = "(cancel_date IS NULL OR cancel_date = '')"
+rep = dict(c.execute(f"SELECT moiety_signature, MIN(item_seq) FROM drugs WHERE {LIVE} AND moiety_signature IS NOT NULL GROUP BY moiety_signature"))
+out = {}
+for edi, seq, sig in c.execute("SELECT edi_code, item_seq, moiety_signature FROM drugs WHERE edi_code != '' "
+                               "ORDER BY (cancel_date IS NOT NULL AND cancel_date != '') DESC"):
+    for code in edi.split(','):
+        if code.strip():
+            out[code.strip()] = [seq, rep.get(sig, "") if sig else ""]
 print(json.dumps(out, ensure_ascii=False))
 """
 
@@ -265,6 +283,22 @@ def load_mfg():
         return json.loads(MFG_CACHE.read_text(encoding="utf-8")), f"저장된 사본(서버 조회 실패: {e})"
 
 
+def load_seq():
+    try:
+        res = subprocess.run(["ssh", SERVER, "python3", "-"], input=SEQ_QUERY, capture_output=True,
+                             text=True, encoding="utf-8", timeout=120, check=True)
+        seq = json.loads(res.stdout)
+        if len(seq) < 1000:
+            raise ValueError(f"품목번호가 {len(seq)}건뿐입니다")
+        SEQ_CACHE.write_text(json.dumps(seq, ensure_ascii=False), encoding="utf-8")
+        return seq, "서버 DB"
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        if SEQ_CACHE.exists():
+            return json.loads(SEQ_CACHE.read_text(encoding="utf-8")), f"저장된 사본(서버 조회 실패: {e})"
+        print(f"품목번호 조회 실패, 공급부족 연결 없이 만듭니다: {e}")
+        return {}, "없음"
+
+
 def load_use():
     """용법용량·효능효과 - 제조형태처럼 매번 Druginform 서버 DB에서 새로 읽고, 안 되면 직전 사본.
     {"texts": 문구 목록, "map": 보험코드→용법용량 번호, "eff": 보험코드→효능효과 번호}"""
@@ -319,7 +353,7 @@ def mfg_label(mfg, edi):
     return f"위탁생산 · {mfg[code]}" if mfg[code] else "자체생산"
 
 
-def apply_lookups(mfg, pack, use, data, extras):
+def apply_lookups(mfg, pack, use, data, extras, seq=None):
     """D열 → 제조형태로 교체, 맨 끝에 포장정보·용법용량·효능효과(문구 번호) 열 추가.
     용법용량·효능효과 문구는 data["uses"] 목록에 한 번씩만 넣고 행에는 그 번호(-1 = 없음)만 둔다."""
     hit_mfg = hit_pack = hit_use = hit_eff = 0
@@ -344,6 +378,8 @@ def apply_lookups(mfg, pack, use, data, extras):
             group_pos[grp] = len(groups); groups.append(grp)
         r.append(group_pos.get(grp, -1))
         r.append(bio)
+        # [13] 식약처 품목번호, [14] 같은 성분·함량 묶음의 대표 품목번호 (공급부족 탭 연결용, 없으면 "")
+        r.extend((seq or {}).get(edi_key(r[7]), ["", ""]))
         hit_mfg += bool(r[3])
         hit_pack += bool(r[8])
         hit_use += r[9] >= 0
@@ -426,7 +462,8 @@ def main():
     mfg, mfg_src = load_mfg()
     pack, pack_src = load_pack(src)
     use, use_src = load_use()
-    hit_mfg, hit_pack, hit_use, hit_eff = apply_lookups(mfg, pack, use, data, extras)
+    seq, seq_src = load_seq()
+    hit_mfg, hit_pack, hit_use, hit_eff = apply_lookups(mfg, pack, use, data, extras, seq)
     diff = compare_with_previous(data["rows"], source_ym(src))
     if diff:
         data["diff"] = diff
@@ -444,6 +481,7 @@ def main():
               f"약가 변동 {len(diff['price'])}, 빠진 품목 {len(diff['gone'])}")
     else:
         print("지난달 자료가 없어 월별 비교는 만들지 않았습니다(이번 달 자료를 저장해 다음 달부터 비교).")
+    print(f"품목번호({seq_src}): {sum(1 for r in data['rows'] if r[13]):,}행, 같은 성분 묶음 {sum(1 for r in data['rows'] if r[14]):,}행")
     print(f"약효군 {len(data['groups'])}종, 생동 표시 {sum(1 for r in data['rows'] if r[12]):,}행")
     print(f"용법용량({use_src}): {hit_use:,}/{len(data['rows']):,}행, 효능효과 {hit_eff:,}행 매칭, 서로 다른 문구 {len(data['uses']):,}개")
 

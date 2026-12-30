@@ -6,5 +6,6 @@ druginform_mfg.json
 __pycache__/
 druginform_pack.json
 druginform_use.json
+druginform_seq.json
 
 snapshots/
