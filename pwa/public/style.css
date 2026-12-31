@@ -236,3 +236,20 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; a
 body.cust .sup-rate { display: none; }
 .sup-top, .sup-grp, .sup-alts, .sup-alt, .sup-item, #sup-body { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .sup-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 14px; background: var(--surface); color: var(--ink); }
+/* 새 공급부족 알림·품목 비교 (2026-12-31) */
+.supnew { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+.supnew[hidden] { display: none; }
+.supnew-go { flex: 1; min-width: 0; text-align: left; border: 1px solid #fdba74; background: #fff7ed; color: #9a3412; border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 13.5px; cursor: pointer; }
+.supnew-go span { white-space: nowrap; font-weight: 700; }
+.supnew-x { flex: none; border: 1px solid #fdba74; background: #fff7ed; color: #9a3412; border-radius: 10px; padding: 0 12px; font-size: 18px; cursor: pointer; }
+.acts { display: flex; gap: 6px; margin-top: 2px; }
+.cmp { border: 1px dashed var(--line); background: none; border-radius: 8px; padding: 3px 10px; font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; }
+.cmp[aria-pressed="true"] { background: var(--accent); border: 1px solid var(--accent); color: var(--surface); font-weight: 700; }
+.cmpbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; display: flex; align-items: center; gap: 8px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--ink); color: var(--surface); }
+.cmpbar[hidden] { display: none; }
+.cmp-n { flex: 1; font-size: 13.5px; font-weight: 700; }
+.cmp-send { border: 0; border-radius: 8px; padding: 8px 12px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.cmp-send:disabled { opacity: .6; cursor: default; }
+.cmp-clear { border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 8px 10px; background: none; color: var(--surface); font: inherit; font-size: 13px; cursor: pointer; }
+body.has-cmp main { padding-bottom: 80px; }
+body.has-cmp .toast { bottom: 76px; }

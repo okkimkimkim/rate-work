@@ -266,6 +266,8 @@ function setData(d) {
   $("grp").value = state.grp;
   $("src").textContent = d.source || "";
   render();
+  checkSupNew();
+  cmpUpdate();
 }
 
 // extra: 추가조건 [{op: "and"|"or", q}] - 검색어 칸 아래에 최대 MAX_EXTRA줄
@@ -337,6 +339,7 @@ function card(r, note) {
       ${foldBox("효능효과", textAt(effIdx))}
       ${foldBox("용법용량", textAt(useIdx))}
       ${pack ? `<div class="chips"><span class="tag">포장 ${esc(String(pack).replace(/\s*,\s*/g, ", "))}</span></div>` : ""}
+      <div class="acts"><button type="button" class="cmp" data-cmp="${esc(k)}" aria-pressed="${cmp.includes(k)}" aria-label="비교에 담기">${cmp.includes(k) ? "✓ 비교 담음" : "＋ 비교 담기"}</button></div>
     </div>
     <div class="rate"><span class="l">코드</span><span class="n">${esc(rate)}</span></div>
   </article>`;
@@ -458,6 +461,7 @@ function render() {
   else if (state.tab === "sup") renderSup();
   else renderFav();
   save();
+  if (SUP) showSupNew();
 }
 
 // ── 최근 검색 기록 ─────────────────────────────────────────────
@@ -623,7 +627,7 @@ async function loadSupply(force) {
     supErr = SUP ? "인터넷이 안 돼 마지막으로 받은 목록을 보여 드려요." : "공급부족 목록을 받지 못했어요. 인터넷 연결을 확인해 주세요.";
   } finally {
     supLoading = false;
-    if (DATA) render();
+    if (DATA) { render(); checkSupNew(); }
   }
 }
 function supBadge(r) {
@@ -657,7 +661,7 @@ function renderSup() {
   // 검색칸은 다시 그리지 않는다(입력 중 글자가 사라지지 않게) - 아래 묶음 목록만 바꾼다
   if (!$("sup-q")) {
     $("list").innerHTML = `<div class="sup-top">
-      <div class="sup-filter"><button type="button" class="chip" data-supf="rel"></button><button type="button" class="chip" data-supf="all"></button></div>
+      <div class="sup-filter"><button type="button" class="chip" data-supf="new" hidden></button><button type="button" class="chip" data-supf="rel"></button><button type="button" class="chip" data-supf="all"></button></div>
       <div class="search sup-search"><input id="sup-q" type="search" autocomplete="off" placeholder="제품명·성분·회사로 거르기" aria-label="공급부족 목록 거르기"></div>
       <p class="sup-note">식약처에 제약사가 보고한 공급부족·공급중단 중 판매 중이고 재개가 확인되지 않은 품목(Druginform 매일 갱신). 정상화 예상일은 제약사 보고 기준이고,
       "같은 성분·함량"은 대체조제 가능 여부와 별개예요.</p>
@@ -667,9 +671,13 @@ function renderSup() {
     $("sup-q").addEventListener("input", (e) => { state.supQ = e.target.value; supShown = SUP_STEP; renderSupBody(); });
     $("sup-q").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
   }
-  const [b1, b2] = document.querySelectorAll(".sup-filter .chip");
+  const [b0, b1, b2] = document.querySelectorAll(".sup-filter .chip");
+  const newN = SUPNEW.size ? all.filter(([g]) => g.items.some((it) => SUPNEW.has(it.seq))).length : 0;
+  if (!newN) supOnlyNew = false;
+  b0.hidden = !newN; b0.textContent = `새로 생김 ${newN}`;
   b1.textContent = `요율표 관련 ${relN}`; b2.textContent = `전체 ${SUP.groups.length}`;
-  b1.setAttribute("aria-pressed", !state.supAll); b2.setAttribute("aria-pressed", state.supAll);
+  b0.setAttribute("aria-pressed", supOnlyNew);
+  b1.setAttribute("aria-pressed", !supOnlyNew && !state.supAll); b2.setAttribute("aria-pressed", !supOnlyNew && state.supAll);
   if ($("sup-q").value !== state.supQ) $("sup-q").value = state.supQ;
   $("sup-warn").textContent = supErr; $("sup-warn").hidden = !supErr;
   renderSupBody(all);
@@ -677,7 +685,7 @@ function renderSup() {
 const supAll = () => SUP.groups.map((g) => [g, supInfo(g)]);
 function renderSupBody(all = supAll()) {
   const q = norm(state.supQ);
-  const list = all.filter(([g, x]) => (state.supAll || x.rel)
+  const list = all.filter(([g, x]) => (supOnlyNew ? g.items.some((it) => SUPNEW.has(it.seq)) : state.supAll || x.rel)
     && (!q || norm(g.name + "|" + g.items.map((it) => it.name + "|" + it.meta).join("|")).includes(q)));
   if (!list.length) { $("sup-body").innerHTML = `<p class="empty">맞는 품목이 없어요.${state.supAll ? "" : "<br>[전체]를 눌러 보세요."}</p>`; return; }
   const rateTxt = (i) => `<span class="sup-rate">코드 ${esc(rows[i][1])}</span>`;
@@ -718,6 +726,98 @@ function supShareText(g) {
   }
   return lines.join("\n");
 }
+
+// ── 새 공급부족 알림 (2026-12-31) ───────────────────────────────────
+// 이 폰이 이미 본 공급 보고 품목번호(mr-sup-seen)와 비교해, 새로 생긴 보고 중 요율표 관련(요율표 품목이거나 요율표 대체 품목이 있음)
+// 묶음이 있으면 목록 위에 한 줄로 알린다. 누르면 공급부족 탭의 [새로 생김]만 보기, ×는 그냥 닫기 - 둘 다 "봤음"으로 기록.
+// 처음 쓰는 폰은 지금 목록을 모두 본 것으로 두고 알리지 않는다. 요율표와 관계없는 새 보고는 알리지 않고 바로 봤음 처리.
+const SEEN_KEY = "mr-sup-seen";
+let SUPNEW = new Set(), supOnlyNew = false, supPending = [];
+function checkSupNew() {
+  if (!SUP || !DATA || !rows.length || rows[0].length < 15) return;   // 품목번호가 없는 옛 데이터면 건너뜀
+  let seen;
+  try { seen = JSON.parse(store.get(SEEN_KEY) || "null"); } catch (e) { seen = null; }
+  const now = SUP.groups.flatMap((g) => g.items.map((it) => it.seq)).filter(Boolean);
+  if (!Array.isArray(seen)) { store.set(SEEN_KEY, JSON.stringify(now)); supPending = []; showSupNew(); return; }
+  const seenSet = new Set(seen);
+  const fresh = [], quiet = [];
+  for (const g of SUP.groups) {
+    const nw = g.items.filter((it) => it.seq && !seenSet.has(it.seq));
+    if (!nw.length) continue;
+    (supInfo(g).rel ? fresh : quiet).push(...nw.map((it) => it.seq));
+  }
+  // 목록에서 빠진 옛 번호는 버리고(무한히 커지지 않게), 관계없는 새 보고는 바로 봤음
+  const keep = new Set(now);
+  store.set(SEEN_KEY, JSON.stringify([...seen.filter((x) => keep.has(x)), ...quiet]));
+  supPending = fresh;
+  showSupNew();
+}
+function showSupNew() {
+  const box = $("supnew");
+  if (!supPending.length || state.tab === "sup") { box.hidden = true; return; }
+  const set = new Set(supPending);
+  const groups = SUP.groups.filter((g) => g.items.some((it) => set.has(it.seq)));
+  const withAlt = groups.filter((g) => supInfo(g).alts.length).length;
+  const favSeqs = new Set(favs.map((k) => BYKEY.get(k)).filter(Boolean).map((r) => r[13]).filter(Boolean));
+  const favHit = supPending.some((q) => favSeqs.has(q));
+  $("supnew-go").innerHTML = `<b>새 공급부족 ${groups.length}건</b>${withAlt ? ` · 요율표 대체 품목 있음 ${withAlt}건` : ""}${favHit ? " · 즐겨찾기 품목 포함" : ""} <span>보기 ›</span>`;
+  box.hidden = false;
+}
+function markSupSeen() {
+  let seen;
+  try { seen = JSON.parse(store.get(SEEN_KEY) || "[]"); } catch (e) { seen = []; }
+  store.set(SEEN_KEY, JSON.stringify([...new Set([...(Array.isArray(seen) ? seen : []), ...supPending])]));
+  supPending = []; $("supnew").hidden = true;
+}
+$("supnew-go").addEventListener("click", () => {
+  SUPNEW = new Set(supPending); supOnlyNew = true; markSupSeen();
+  Object.assign(state, { tab: "sup", supQ: "" }); supShown = SUP_STEP;
+  render(); window.scrollTo(0, 0);
+});
+$("supnew-x").addEventListener("click", markSupSeen);
+
+// ── 품목 비교해서 보내기 (2026-12-31) ──────────────────────────────
+// 카드의 [비교]로 2~3개를 담아 원장님께 보내는 글. 코드(요율)는 넣지 않는다. 담은 목록은 앱을 닫으면 비워짐.
+const CMP_MAX = 3;
+let cmp = [];
+function cmpUpdate() {
+  cmp = cmp.filter((k) => BYKEY.has(k));
+  document.querySelectorAll("[data-cmp]").forEach((b) => {
+    const on = cmp.includes(b.dataset.cmp);
+    b.setAttribute("aria-pressed", on); b.textContent = on ? "✓ 비교 담음" : "＋ 비교 담기";
+  });
+  $("cmpbar").hidden = !cmp.length;
+  document.body.classList.toggle("has-cmp", cmp.length > 0);
+  $("cmp-n").textContent = `비교 ${cmp.length}/${CMP_MAX}개`;
+  $("cmp-send").disabled = cmp.length < 2;
+  $("cmp-send").textContent = cmp.length < 2 ? "1개 더 담아 주세요" : "비교해서 보내기";
+}
+function toggleCmp(k) {
+  if (cmp.includes(k)) cmp = cmp.filter((x) => x !== k);
+  else if (cmp.length >= CMP_MAX) { toast(`비교는 ${CMP_MAX}개까지 담을 수 있어요.`); return; }
+  else cmp.push(k);
+  cmpUpdate();
+}
+const mfgText = (m) => (m ? String(m).replace(/^위탁생산 · /, "위탁생산(") + (String(m).startsWith("위탁생산 · ") ? ")" : "") : "확인 안 됨");
+function cmpText() {
+  const rs = cmp.map((k) => BYKEY.get(k)).filter(Boolean);
+  const lines = ["[품목 비교]"];
+  rs.forEach((r, n) => {
+    const [ing, , co, mfg, name, price, orig, ins, pack, , , , bio] = r;
+    const s = r[13] && SUPMAP.get(r[13]);
+    lines.push("", `${n + 1}) ${name}`, `- 제약사: ${co}`);
+    if (ing) lines.push(`- 성분: ${ing}`);
+    lines.push(`- 약가: ${hasPrice(price) ? won(price) : "-"}`);
+    if (pack) lines.push(`- 포장: ${String(pack).replace(/\s*,\s*/g, ", ")}`);
+    lines.push(`- 생동: ${bio || "-"}`, `- 제조: ${mfgText(mfg)}`);
+    if (orig) lines.push(`- 오리지널: ${orig}`);
+    if (ins) lines.push(`- 보험코드: ${ins}`);
+    if (s) lines.push(`- 공급: ${SUP_LABEL[s.st] || "공급부족"} 보고(식약처)`);
+  });
+  return lines.join("\n");
+}
+$("cmp-send").addEventListener("click", () => { if (cmp.length >= 2) shareOut("품목 비교", cmpText()); });
+$("cmp-clear").addEventListener("click", () => { cmp = []; cmpUpdate(); });
 
 // 공급부족 대체 품목 모아 보기(같은 성분·함량 묶음). 다른 조건은 풀고 정렬은 그대로
 function goRep(rep, name) {
@@ -770,6 +870,8 @@ $("list").addEventListener("click", (e) => {
   const hd = e.target.closest("[data-hd]");
   if (hd) { hist.splice(+hd.dataset.hd, 1); saveHist(); renderHist(); return; }
   if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
+  const cb = e.target.closest("[data-cmp]");
+  if (cb) { toggleCmp(cb.dataset.cmp); return; }
   const ss = e.target.closest("[data-supshare]");
   if (ss) {
     // 목록이 뒤에서 새로 받아져 순서가 바뀌었을 수 있으니 이름으로 한 번 더 확인
@@ -783,9 +885,9 @@ $("list").addEventListener("click", (e) => {
   const rp = e.target.closest("[data-rep]");
   if (rp) { goRep(rp.dataset.rep, rp.dataset.repn || ""); return; }
   const sg = e.target.closest("[data-supgo]");
-  if (sg) { Object.assign(state, { tab: "sup", supQ: sg.dataset.supgo, supAll: true }); render(); window.scrollTo(0, 0); return; }
+  if (sg) { supOnlyNew = false; Object.assign(state, { tab: "sup", supQ: sg.dataset.supgo, supAll: true }); render(); window.scrollTo(0, 0); return; }
   const sf = e.target.closest("[data-supf]");
-  if (sf) { state.supAll = sf.dataset.supf === "all"; render(); return; }
+  if (sf) { supOnlyNew = sf.dataset.supf === "new"; if (!supOnlyNew) state.supAll = sf.dataset.supf === "all"; supShown = SUP_STEP; render(); return; }
   if (e.target.closest("#sup-retry")) { loadSupply(true); return; }
   const oc = e.target.closest("[data-o]");
   if (oc) { goOrig(oc.dataset.o); return; }

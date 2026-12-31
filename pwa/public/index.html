@@ -101,6 +101,7 @@
       <select id="grp" aria-label="약효군으로 거르기"></select>
       <button type="button" class="cust-btn" id="cust" aria-pressed="false">요율 숨기기</button>
     </div>
+    <div id="supnew" class="supnew" hidden><button type="button" id="supnew-go" class="supnew-go"></button><button type="button" id="supnew-x" class="supnew-x" aria-label="새 공급부족 알림 닫기">×</button></div>
   </header>
   <div id="install" class="install" hidden>
     <span>홈 화면에 앱으로 설치하면 더 빨리 열 수 있어요.</span>
@@ -111,6 +112,7 @@
   <main id="list"><p class="empty">요율표를 불러오는 중…</p></main>
 </div>
 
+<div id="cmpbar" class="cmpbar" hidden><span id="cmp-n" class="cmp-n"></span><button type="button" id="cmp-send" class="cmp-send">비교해서 보내기</button><button type="button" id="cmp-clear" class="cmp-clear">비우기</button></div>
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="/app.js"></script>
 </body>
