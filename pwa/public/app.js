@@ -281,10 +281,10 @@ if (state.ing !== state.q) state.ing = "";
 if (typeof state.grp !== "string") state.grp = "";
 if (typeof state.orig !== "string") state.orig = "";
 if (typeof state.rep !== "string" || typeof state.repName !== "string") { state.rep = ""; state.repName = ""; }
-if (typeof state.supQ !== "string") state.supQ = "";
+state.supQ = ""; // 공급부족 탭 거르기 글자는 앱을 다시 열면 비움(배지로 들어온 묶음 이름이 남아 목록이 1개만 보이던 문제, 2026-12-31)
 state.supAll = state.supAll === true;
 if (state.tab !== "fav") state.tab = "search"; // 예전의 'O월 변동' 탭은 2026-11에 없앰
-const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing, grp: state.grp, orig: state.orig, rep: state.rep, repName: state.repName, supQ: state.supQ, supAll: state.supAll }));
+const save = () => store.set("rate-ui", JSON.stringify({ tab: state.tab, q: state.q, co: state.co, sort: state.sort, mfg: state.mfg, extra: state.extra, ing: state.ing, grp: state.grp, orig: state.orig, rep: state.rep, repName: state.repName, supAll: state.supAll }));
 
 // 즐겨찾기: 이 폰에만 저장. 보험코드로 기억해서 2달마다 데이터가 바뀌어도 그대로 남는다
 // (보험코드는 행마다 유일 - 앞에 D가 붙은 다른 유통채널 행도 따로 구분됨). 최근에 추가한 것이 앞.
@@ -634,7 +634,9 @@ function supBadge(r) {
 function supInfo(g) {
   const reported = new Set(g.items.map((x) => x.seq));
   const alts = (g.rep && REPROWS.get(g.rep) || []).filter((i) => !reported.has(rows[i][13]) && !SUPMAP.has(rows[i][13]));
-  alts.sort((a, b) => (typeof rows[b][1] === "number" ? rows[b][1] : -1) - (typeof rows[a][1] === "number" ? rows[a][1] : -1));
+  // 고객용 화면에서는 요율 순서가 드러나지 않게 품목명 가나다순(검색 화면과 같은 규칙)
+  if (cust) alts.sort((a, b) => KO.compare(String(rows[a][4]), String(rows[b][4])));
+  else alts.sort((a, b) => (typeof rows[b][1] === "number" ? rows[b][1] : -1) - (typeof rows[a][1] === "number" ? rows[a][1] : -1));
   const mine = g.items.filter((x) => SEQROWS.has(x.seq));
   return { alts, mine, rel: alts.length > 0 || mine.length > 0 };
 }
@@ -662,7 +664,7 @@ function renderSup() {
       <p class="sup-note warn" id="sup-warn" hidden></p>
     </div><div id="sup-body"></div>`;
     $("sup-q").value = state.supQ;
-    $("sup-q").addEventListener("input", (e) => { state.supQ = e.target.value; supShown = SUP_STEP; save(); renderSupBody(); });
+    $("sup-q").addEventListener("input", (e) => { state.supQ = e.target.value; supShown = SUP_STEP; renderSupBody(); });
     $("sup-q").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
   }
   const [b1, b2] = document.querySelectorAll(".sup-filter .chip");
@@ -680,7 +682,7 @@ function renderSupBody(all = supAll()) {
   if (!list.length) { $("sup-body").innerHTML = `<p class="empty">맞는 품목이 없어요.${state.supAll ? "" : "<br>[전체]를 눌러 보세요."}</p>`; return; }
   const rateTxt = (i) => `<span class="sup-rate">코드 ${esc(rows[i][1])}</span>`;
   $("sup-body").innerHTML = list.slice(0, supShown).map(([g, x]) => `<section class="sup-grp">
-      <div class="sup-h"><h3>${esc(g.name)}</h3><button type="button" class="share" data-supshare="${SUP.groups.indexOf(g)}" aria-label="공급부족 대체 안내 공유(요율 제외)">공유</button></div>
+      <div class="sup-h"><h3>${esc(g.name)}</h3><button type="button" class="share" data-supshare="${SUP.groups.indexOf(g)}" data-supn="${esc(g.name)}" aria-label="공급부족 대체 안내 공유(요율 제외)">공유</button></div>
       ${g.items.map((it) => `<div class="sup-item">
         <div class="sup-main"><span class="sup-name">${esc(it.name)}</span><span class="sup-meta">${esc(it.meta)}</span>
         ${SEQROWS.has(it.seq) ? `<span class="sup-mine">요율표 품목 ${rateTxt(SEQROWS.get(it.seq)[0])}</span>` : ""}</div>
@@ -698,7 +700,9 @@ function renderSupBody(all = supAll()) {
 // 대체 품목은 요율표 안의 같은 성분·함량·공급 보고 없는 제품을 코드순으로 최대 10개(순서만 코드순, 숫자는 안 나감)
 const SUP_SHARE_MAX = 10;
 function supShareText(g) {
+  const was = cust; cust = false;           // 공유 글의 대체 품목 순서는 화면 모드와 상관없이 코드순
   const { alts } = supInfo(g);
+  cust = was;
   const at = new Date(SUP.at);
   const lines = [`[공급부족 안내] ${g.name}`, ""];
   for (const it of g.items) lines.push(`- ${it.name}`, `  ${SUP_LABEL[it.st] || "공급부족"}${it.meta ? " · " + it.meta : ""}`);
@@ -767,7 +771,13 @@ $("list").addEventListener("click", (e) => {
   if (hd) { hist.splice(+hd.dataset.hd, 1); saveHist(); renderHist(); return; }
   if (e.target.closest("#hist-clear")) { hist = []; saveHist(); renderHist(); return; }
   const ss = e.target.closest("[data-supshare]");
-  if (ss) { const g = SUP && SUP.groups[+ss.dataset.supshare]; if (g) shareOut(g.name + " 공급부족 안내", supShareText(g)); return; }
+  if (ss) {
+    // 목록이 뒤에서 새로 받아져 순서가 바뀌었을 수 있으니 이름으로 한 번 더 확인
+    let g = SUP && SUP.groups[+ss.dataset.supshare];
+    if (SUP && (!g || g.name !== ss.dataset.supn)) g = SUP.groups.find((x) => x.name === ss.dataset.supn);
+    if (g) shareOut(g.name + " 공급부족 안내", supShareText(g));
+    return;
+  }
   const sh = e.target.closest("[data-share]");
   if (sh) { const r = BYKEY.get(sh.dataset.share); if (r) shareRow(r); return; }
   const rp = e.target.closest("[data-rep]");
